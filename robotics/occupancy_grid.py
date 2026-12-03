@@ -25,3 +25,58 @@ class OccupancyGrid:
     def in_bounds(self, row, col):
         # check whether a cell is inside the map
         return 0 <= row < self.height and 0 <= col < self.width
+
+    def trace_rays(self, start_row, start_col, end_row, end_col):
+        """
+        Trace a lidar ray through an occupancy grid using supercover line tracing.
+        Return all intersected cells, including those touched only at corners.
+        """
+        # find every grid cell intersected by a lidar ray
+        cells = []
+
+        dx = end_col - start_col
+        dy = end_row - start_row
+        nx = abs(dx)
+        ny = abs(dy)
+
+        # determine the direction of travel along each axis
+        sx = 1 if dx > 0 else -1
+        sy = 1 if dy > 0 else -1
+
+        row, col = start_row, start_col
+        ix, iy = 0, 0
+
+        if self.in_bounds(row, col):
+            cells.append((row, col))
+
+        while ix < nx or iy < ny:
+            # compare when the ray next crosses a row or column boundary
+            decision = (1 + 2 * ix) * ny - (1 + 2 * iy) * nx
+
+            if decision == 0: # the ray crosses a grid corner
+                # include both neighboring cells touched at the corner
+                if self.in_bounds(row, col + sx):
+                    cells.append((row, col + sx))
+
+                if self.in_bounds(row + sy, col):
+                    cells.append((row + sy, col))
+
+                col += sx
+                row += sy
+                ix += 1
+                iy += 1
+
+            elif decision < 0:
+                # cross a vertical grid boundary
+                col += sx
+                ix += 1
+
+            else:
+                # cross a horizontal grid boundary
+                row += sy
+                iy += 1
+
+            if self.in_bounds(row, col):
+                cells.append((row, col))
+
+        return cells
