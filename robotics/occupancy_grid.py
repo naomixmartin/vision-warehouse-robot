@@ -1,7 +1,8 @@
 import numpy as np
 
 class OccupancyGrid:
-    def __init__(self, width, height, resolution=0.05):
+    def __init__(self, width, height, resolution=0.05, p_occupied=0.7, p_free=0.3):
+        ### initialize occupancy map
         # map dimensions in cells and size of each cell in meters. center of map is (0,0)
         self.width = width
         self.height = height
@@ -9,6 +10,14 @@ class OccupancyGrid:
 
         # initialize every cell as unknown (-1)
         self.grid = np.full((height, width), -1, dtype=np.int8)
+
+        ## initialize log-odds map
+        # initialize log-odds to zero (50% occupancy probability)
+        self.log_odds = np.zeros((height, width), dtype=np.float32)
+
+        # convert sensor model probabilities to log-odds increments
+        self.occupied_update = np.log(p_occupied / (1 - p_occupied))
+        self.free_update = np.log(p_free / (1 - p_free))
 
     def world_to_grid(self, x, y):
         # convert positions in meters to integer grid coordinates
@@ -80,3 +89,28 @@ class OccupancyGrid:
                 cells.append((row, col))
 
         return cells
+
+    def update_ray(self, start_row, start_col, end_row, end_col, hit=True):
+        """
+        Update occupancy probabilities along a lidar ray using log-odds.
+        Mark traversed cells as more likely free and the endpoint as
+        more likely occupied (obstacle).
+        """
+        cells = self.trace_rays(start_row, start_col, end_row, end_col)
+
+        endpoint = (end_row, end_col)
+        has_hit = hit and self.in_bounds(end_row, end_col)
+
+        for row, col in cells:
+            # increase occupancy confidence at the detected obstacle
+            if has_hit and (row, col) == endpoint:
+                self.log_odds[row, col] += self.occupied_update
+            else:
+                # decrease occupancy confidence along the beam
+                self.log_odds[row, col] += self.free_update
+
+            # limit log-odds to prevent excessive confidence
+            self.log_odds[row, col] = np.clip(self.log_odds[row, col], -5.0, 5.0)
+
+            # update the categorical grid for visualization
+            self.grid[row, col] = (1 if self.log_odds[row, col] > 0 else 0)
