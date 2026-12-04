@@ -1,0 +1,162 @@
+import heapq
+import numpy as np
+from scipy.ndimage import distance_transform_edt
+
+
+class PathPlanner:
+    def __init__(self, grid, robot_width=0.339, robot_length=0.342,
+                 safety_margin=0.05, obstacle_weight=3.0,
+                 cost_decay_distance=0.5):
+        """
+        Initialize an A* path planner with configurable robot dimensions,
+        obstacle clearance, and proximity-based movement costs.
+        """
+        self.grid = grid
+        self.robot_width = robot_width
+        self.robot_length = robot_length
+        self.safety_margin = safety_margin
+        self.obstacle_weight = obstacle_weight
+        self.cost_decay_distance = cost_decay_distance
+
+        if robot_width <= 0 or robot_length <= 0:
+            raise ValueError("robot dimensions must be positive")
+        if safety_margin < 0 or obstacle_weight < 0 or cost_decay_distance <= 0:
+            raise ValueError("invalid obstacle cost parameters")
+
+        # use a circular footprint enclosing the entire robot
+        self.robot_radius = np.hypot(robot_width, robot_length) / 2
+        self.clearance = self.robot_radius + safety_margin
+
+        # store collision constraints and additional movement costs
+        self.costmap = None
+        self.obstacle_cost = None
+
+        self.update_costmap()
+
+    def update_costmap(self):
+        """
+        Inflate obstacles and calculate proximity-based movement costs.
+        Penalize paths near obstacles while preserving safe passage.
+        """
+        # treat occupied and unknown cells as obstacles
+        obstacles = self.grid.grid != 0
+
+        # calculate distance to the nearest obstacle in meters
+        obstacle_distance = distance_transform_edt(~obstacles) * self.grid.resolution
+
+        # calculate distance to the nearest map boundary
+        rows, cols = np.indices(self.grid.grid.shape)
+
+        boundary_distance = np.minimum.reduce([
+            rows + 0.5,
+            cols + 0.5,
+            self.grid.height - rows - 0.5,
+            self.grid.width - cols - 0.5
+        ]) * self.grid.resolution
+
+        # consider both mapped obstacles and warehouse map boundaries
+        distances = np.minimum(obstacle_distance, boundary_distance)
+
+        # exclude cells too close for the robot to safely occupy
+        self.costmap = distances <= self.clearance
+
+        # penalize safe cells according to their obstacle proximity
+        extra_distance = np.maximum(distances - self.clearance, 0.0)
+
+        self.obstacle_cost = self.obstacle_weight * np.exp(-extra_distance / self.cost_decay_distance)
+
+        # impassable cells are handled by the collision map
+        self.obstacle_cost[self.costmap] = np.inf
+
+    def heuristic(self, cell, goal):
+        """
+        Estimate the remaining distance to the goal.
+        """
+        return np.hypot(cell[0] - goal[0], cell[1] - goal[1])
+
+    def neighbors(self, cell):
+        """
+        Find safe neighboring cells and their movement costs.
+        Include obstacle proximity penalties and diagonal movements.
+        """
+        row, col = cell
+
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                if dr == 0 and dc == 0:
+                    continue
+
+                nr, nc = row + dr, col + dc
+
+                # reject cells outside the map or inside safety zones
+                if not self.grid.in_bounds(nr, nc):
+                    continue
+                if self.costmap[nr, nc]:
+                    continue
+
+                # prevent diagonal movement through obstacle corners
+                if dr != 0 and dc != 0:
+                    if self.costmap[row + dr, col]:
+                        continue
+                    if self.costmap[row, col + dc]:
+                        continue
+
+                # calculate movement distance in grid cells
+                distance = np.hypot(dr, dc)
+
+                # increase cost when traveling close to obstacles
+                proximity_penalty = (self.obstacle_cost[row, col] + self.obstacle_cost[nr, nc]) / 2
+
+                cost = distance * (1.0 + proximity_penalty)
+
+                yield (nr, nc), cost
+
+    def plan(self, start, goal):
+        """
+        Find a collision-free path using A* with obstacle proximity costs.
+        Return a list of grid cells or an empty list if no path exists.
+        """
+        # refresh the costmap using the latest occupancy grid
+        self.update_costmap()
+
+        # verify the start and goal have sufficient clearance
+        for row, col in (start, goal):
+            if not self.grid.in_bounds(row, col):
+                return []
+            if self.costmap[row, col]:
+                return []
+
+        # prioritize candidates by total estimated path cost
+        frontier = [(self.heuristic(start, goal), 0.0, start)]
+        came_from = {}
+        g_score = {start: 0.0}
+
+        while frontier:
+            _, current_cost, current = heapq.heappop(frontier)
+
+            # skip outdated priority queue entries
+            if current_cost > g_score[current]:
+                continue
+
+            if current == goal:
+                # reconstruct the path from goal to start
+                path = [current]
+
+                while current in came_from:
+                    current = came_from[current]
+                    path.append(current)
+
+                return path[::-1]
+
+            for neighbor, cost in self.neighbors(current):
+                new_cost = g_score[current] + cost
+
+                if new_cost < g_score.get(neighbor, np.inf):
+                    came_from[neighbor] = current
+                    g_score[neighbor] = new_cost
+
+                    priority = new_cost + self.heuristic(neighbor, goal)
+
+                    heapq.heappush(frontier, (priority, new_cost, neighbor))
+
+        return []
