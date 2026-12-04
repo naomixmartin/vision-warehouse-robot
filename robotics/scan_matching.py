@@ -1,9 +1,10 @@
 import numpy as np
+from scipy.ndimage import distance_transform_edt
 from robotics.lidar import scan_to_points
 
 class ScanMatcher:
     def __init__(self, grid, search_distance=0.2, search_angle=np.deg2rad(10),
-                 position_step=0.05, angle_step=np.deg2rad(2)):
+                 position_step=0.05, angle_step=np.deg2rad(2), sigma=0.15):
         """
         Match lidar scans against an occupancy grid by searching nearby positions and orientations.
         """
@@ -12,11 +13,13 @@ class ScanMatcher:
         self.search_angle = search_angle
         self.position_step = position_step
         self.angle_step = angle_step
+        self.sigma = sigma
+        self.distance_field = None
 
     def score_pose(self, points, pose):
         """
-        Score how well lidar endpoints align with the occupancy map.
-        Higher scores indicate better agreement with existing obstacles.
+        Score lidar endpoints based on distance to the nearest mapped obstacle.
+        Higher scores indicate better alignment with existing obstacles.
         """
         x, y, yaw = pose
 
@@ -34,9 +37,12 @@ class ScanMatcher:
         # identify points that fall inside the occupancy grid
         valid = ((rows >= 0) & (rows < self.grid.height) & (cols >= 0) & (cols < self.grid.width))
 
-        # penalize endpoints outside the map
-        scores = np.full(len(points), -5.0)
-        scores[valid] = self.grid.log_odds[rows[valid], cols[valid]]
+        # assign zero alignment score to endpoints outside the map
+        scores = np.zeros(len(points), dtype=float)
+
+        # reward endpoints that are close to occupied cells
+        distances = self.distance_field[rows[valid], cols[valid]]
+        scores[valid] = np.exp(-0.5 * (distances / self.sigma) ** 2)
 
         return np.mean(scores)
 
@@ -49,8 +55,14 @@ class ScanMatcher:
         # keep valid obstacle detections, excluding no-return beams
         valid = (np.isfinite(ranges) & (ranges >= range_min) & (ranges < range_max))
 
-        if not np.any(valid) or not np.any(self.grid.grid == 1):
+        # skip matching if there are no detections or mapped obstacles
+        occupied = self.grid.grid == 1
+
+        if not np.any(valid) or not np.any(occupied):
             return predicted_pose
+
+        # calculate distance to the nearest mapped obstacle in meters
+        self.distance_field = distance_transform_edt(~occupied) * self.grid.resolution
 
         # reuse our lidar conversion method
         filtered_ranges = np.where(valid, ranges, np.nan)
