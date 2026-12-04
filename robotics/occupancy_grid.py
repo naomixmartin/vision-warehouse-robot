@@ -90,7 +90,7 @@ class OccupancyGrid:
 
         return cells
 
-    def update_ray(self, start_row, start_col, end_row, end_col, hit=True):
+    def update_from_ray(self, start_row, start_col, end_row, end_col, hit=True):
         """
         Update occupancy probabilities along a lidar ray using log-odds.
         Mark traversed cells as more likely free and the endpoint as
@@ -114,3 +114,40 @@ class OccupancyGrid:
 
             # update the categorical grid for visualization
             self.grid[row, col] = (1 if self.log_odds[row, col] > 0 else 0)
+
+    def update_from_scan(self, ranges, angle_min, angle_increment,
+                    range_min, range_max, robot_pose):
+        """
+        Update the occupancy grid using a complete lidar scan.
+        Vectorize beam calculations but trace each ray individually.
+        """
+        robot_x, robot_y, robot_yaw = robot_pose
+
+        # convert measurements into a numpy array
+        ranges = np.asarray(ranges, dtype=float)
+
+        # identify valid obstacle detections and maximum-range readings
+        hits = np.isfinite(ranges) & (ranges >= range_min) & (ranges <= range_max)
+        valid = hits | np.isposinf(ranges) | (np.isfinite(ranges) & (ranges > range_max))
+
+        # calculate all beam angles simultaneously
+        angles = robot_yaw + angle_min + np.arange(len(ranges)) * angle_increment
+
+        # extend beams without obstacle detections to the maximum range
+        distances = np.minimum(ranges[valid], range_max)
+        beam_angles = angles[valid]
+        beam_hits = hits[valid]
+
+        # calculate all beam endpoints simultaneously
+        end_x = robot_x + distances * np.cos(beam_angles)
+        end_y = robot_y + distances * np.sin(beam_angles)
+
+        # convert world coordinates into grid indices
+        end_cols = np.floor(end_x / self.resolution + self.width / 2).astype(int)
+        end_rows = np.floor(end_y / self.resolution + self.height / 2).astype(int)
+
+        start_row, start_col = self.world_to_grid(robot_x, robot_y)
+
+        # ray tracing still requires processing each beam individually
+        for row, col, hit in zip(end_rows, end_cols, beam_hits):
+            self.update_from_ray(start_row, start_col, row, col, hit=bool(hit))
