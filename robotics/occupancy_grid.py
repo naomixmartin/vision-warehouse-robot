@@ -110,7 +110,7 @@ class OccupancyGrid:
                 self.log_odds[row, col] += self.free_update
 
             # limit log-odds to prevent excessive confidence
-            self.log_odds[row, col] = np.clip(self.log_odds[row, col], -5.0, 5.0)
+            self.log_odds[row, col] = max(-5.0, min(5.0, self.log_odds[row, col]))
 
             # update the categorical grid for visualization
             self.grid[row, col] = (1 if self.log_odds[row, col] > 0 else 0)
