@@ -84,11 +84,18 @@ processing_times = []
 # use a fixed seed for reproducible sensor noise
 rng = np.random.default_rng(42)
 
-# run an initial stationary scan followed by eight movements
-for step in range(9):
-    dt = 0.0 if step == 0 else 1.0
-    true_v = 0.22 if step > 0 else 0.0
-    true_w = 0.09 if step > 0 else 0.0
+# simulate a complete circular trajectory over 42 movement steps
+num_steps = 42
+angular_speed = 0.3
+dt_movement = 2 * np.pi / (num_steps * angular_speed)
+
+for step in range(num_steps + 1):
+    # start with one stationary scan to initialize the map
+    dt = 0.0 if step == 0 else dt_movement
+
+    # follow a circular path with radius 0.8 meters
+    true_v = 0.24 if step > 0 else 0.0
+    true_w = angular_speed if step > 0 else 0.0
 
     # update the robot's actual position
     true_robot.update(true_v, true_w, dt)
@@ -122,6 +129,19 @@ for step in range(9):
         f"slam error = {slam_errors[-1]:.3f} m, "
         f"time = {processing_times[-1]:.3f} s"
     )
+
+# compare final estimates against the actual starting location
+print("\nfinal position errors:")
+print(f"raw odometry: {odom_errors[-1]:.3f} m")
+print(f"slam: {slam_errors[-1]:.3f} m")
+
+# measure how far the slam trajectory drifted from its starting point
+start_pose = true_path[0]
+end_pose = slam_path[-1]
+
+loop_error = np.hypot(end_pose[0] - start_pose[0], end_pose[1] - start_pose[1])
+
+print(f"loop return error: {loop_error:.3f} m")
 
 # summarize localization accuracy and processing performance
 print(f"\nmean odometry error: {np.mean(odom_errors):.3f} m")
