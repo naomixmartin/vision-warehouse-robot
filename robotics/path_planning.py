@@ -1,5 +1,6 @@
 import heapq
 import numpy as np
+import math
 from scipy.ndimage import distance_transform_edt
 
 
@@ -67,6 +68,66 @@ class PathPlanner:
 
         # impassable cells are handled by the collision map
         self.obstacle_cost[self.costmap] = np.inf
+
+
+    def refresh_clearance(self):
+        """Update distance-to-obstacle values after costmap changes."""
+        from scipy.ndimage import distance_transform_edt
+
+        self.clearance_map = distance_transform_edt(
+            ~self.costmap.astype(bool)
+        ) * self.grid.resolution
+
+    def is_collision(self, x, y):
+        """Check whether a world position is unsafe."""
+        row, col = self.grid.world_to_grid(x, y)
+
+        if not (0 <= row < self.grid.height
+                and 0 <= col < self.grid.width):
+            return True
+
+        return bool(self.costmap[row, col])
+
+    def clearance_at(self, x, y):
+        """Return clearance from the inflated obstacle map."""
+        row, col = self.grid.world_to_grid(x, y)
+
+        if not (0 <= row < self.grid.height
+                and 0 <= col < self.grid.width):
+            return 0.0
+
+        return float(self.clearance_map[row, col])
+
+    def is_path_blocked(self, path):
+        """
+        Check whether a world-coordinate path crosses unsafe space.
+
+        Sample each segment at half the occupancy grid resolution.
+        """
+        if not path:
+            return True
+
+        spacing = self.grid.resolution / 2
+
+        if len(path) == 1:
+            return self.is_collision(*path[0][:2])
+
+        for i in range(len(path) - 1):
+            x0, y0 = path[i][:2]
+            x1, y1 = path[i + 1][:2]
+
+            length = math.hypot(x1 - x0, y1 - y0)
+            steps = max(1, math.ceil(length / spacing))
+
+            for j in range(steps + 1):
+                t = j / steps
+                x = x0 + t * (x1 - x0)
+                y = y0 + t * (y1 - y0)
+
+                if self.is_collision(x, y):
+                    return True
+
+        return False
 
     def heuristic(self, cell, goal):
         """
