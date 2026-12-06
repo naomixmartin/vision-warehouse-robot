@@ -8,6 +8,7 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data, QoSProfile, DurabilityPolicy
 from sensor_msgs.msg import LaserScan
 from nav_msgs.msg import Odometry, OccupancyGrid as OccupancyGridMsg
+from geometry_msgs.msg import PoseStamped
 
 from robotics.slam import SLAM
 
@@ -18,7 +19,7 @@ class ROSSLAM(Node):
     def __init__(self):
         super().__init__("custom_slam")
 
-        self.slam = SLAM(width=400, height=400, resolution=0.05)
+        self.slam = SLAM(width=720, height=1120, resolution=0.05) # 36 x 56, 5cm resolution
         self.linear_velocity = 0.0
         self.angular_velocity = 0.0
         self.odom_received = False
@@ -31,6 +32,7 @@ class ROSSLAM(Node):
 
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.map_publisher = self.create_publisher(OccupancyGridMsg, "/custom_map", qos)
+        self.pose_publisher = self.create_publisher(PoseStamped, "/custom_pose", 10)
 
         self.get_logger().info("Custom SLAM started. Waiting for LiDAR and odometry...")
 
@@ -72,6 +74,14 @@ class ROSSLAM(Node):
 
         self.scan_count += 1
         self.publish_map(msg.header.stamp)
+        pose_msg = PoseStamped()
+        pose_msg.header.stamp = msg.header.stamp
+        pose_msg.header.frame_id = "custom_map"
+        pose_msg.pose.position.x = float(pose[0])
+        pose_msg.pose.position.y = float(pose[1])
+        pose_msg.pose.orientation.z = math.sin(pose[2] / 2)
+        pose_msg.pose.orientation.w = math.cos(pose[2] / 2)
+        self.pose_publisher.publish(pose_msg)
 
         if self.scan_count % 5 == 0:
             grid = self.slam.grid.grid
