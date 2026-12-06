@@ -4,7 +4,7 @@ from scipy.ndimage import distance_transform_edt
 from robotics.frontier_exploration import find_frontiers
 
 
-def select_frontier_path(grid, planner, robot_cell, min_size=5, max_candidates=12):
+def select_frontier_path(grid, planner, robot_cell, min_size=5, max_candidates=12, excluded_goals=None):
     """
     Find the nearest / lowest-cost reachable frontier using the existing A* planner.
 
@@ -19,6 +19,7 @@ def select_frontier_path(grid, planner, robot_cell, min_size=5, max_candidates=1
         A dictionary containing the frontier, goal, path, and path cost,
         or None if no reachable frontier is found.
     """
+    excluded_goals = set() if excluded_goals is None else set(excluded_goals)
     planner.update_costmap()
 
     if not grid.in_bounds(*robot_cell) or planner.costmap[robot_cell]:
@@ -47,7 +48,7 @@ def select_frontier_path(grid, planner, robot_cell, min_size=5, max_candidates=1
             row, col = cells[i]
             goal = (int(nearest[0, row, col]), int(nearest[1, row, col]))
 
-            if goal != robot_cell and safe[goal]:
+            if goal != robot_cell and safe[goal] and goal not in excluded_goals:
                 candidates.add(goal)
 
         # evaluate nearby candidates first
