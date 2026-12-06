@@ -11,6 +11,7 @@ from nav_msgs.msg import Odometry, OccupancyGrid as OccupancyGridMsg
 from geometry_msgs.msg import PoseStamped
 
 from robotics.slam import SLAM
+import time
 
 
 class ROSSLAM(Node):
@@ -73,7 +74,9 @@ class ROSSLAM(Node):
         )
 
         self.scan_count += 1
+        t0 = time.perf_counter()
         self.publish_map(msg.header.stamp)
+        print(f"Map publishing: {time.perf_counter() - t0:.3f}s")
         pose_msg = PoseStamped()
         pose_msg.header.stamp = msg.header.stamp
         pose_msg.header.frame_id = "custom_map"
