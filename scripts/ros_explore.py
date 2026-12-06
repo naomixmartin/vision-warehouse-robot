@@ -32,6 +32,7 @@ class ROSExplorer(Node):
         self.previous_status = None
         self.previous_goal = None
         self.min_clearance = 0.65
+        self.obstacle_paused = False
 
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 
@@ -131,11 +132,6 @@ class ROSExplorer(Node):
             self.publish_velocity(0.0, 0.0)
             return
 
-        # independently stop if an obstacle is too close
-        if self.front_clearance is None or self.front_clearance < self.min_clearance:
-            self.stop("front_obstacle_too_close")
-            return
-
         updated = self.map_updated
         self.map_updated = False
 
@@ -156,6 +152,18 @@ class ROSExplorer(Node):
             self.stop(self.exploration.status)
             return
 
+        # prevent forward movement near obstacles while allowing safe rotation
+        if self.front_clearance is None or self.front_clearance < self.min_clearance:
+            if not self.obstacle_paused:
+                self.get_logger().warning(f"Obstacle detected: {self.front_clearance} m | Blocking forward movement")
+                self.obstacle_paused = True
+
+            self.publish_velocity(0.0, omega if self.front_clearance is not None else 0.0)
+            return
+
+        if self.obstacle_paused:
+            self.get_logger().info("Forward path clear. Resuming navigation.")
+            self.obstacle_paused = False
         self.publish_velocity(v, omega)
 
 
