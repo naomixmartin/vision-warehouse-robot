@@ -2,13 +2,18 @@
 """Run custom 2D LiDAR SLAM using live ROS 2 sensor data."""
 
 import math
+import os
+from pathlib import Path
+
 import numpy as np
 import rclpy
+from PIL import Image
+from geometry_msgs.msg import PoseStamped
+from nav_msgs.msg import Odometry, OccupancyGrid as OccupancyGridMsg
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 from rclpy.qos import qos_profile_sensor_data, QoSProfile, DurabilityPolicy
 from sensor_msgs.msg import LaserScan
-from nav_msgs.msg import Odometry, OccupancyGrid as OccupancyGridMsg
-from geometry_msgs.msg import PoseStamped
 
 from robotics.slam import SLAM
 
@@ -18,15 +23,22 @@ class ROSSLAM(Node):
 
     def __init__(self):
         super().__init__("custom_slam")
-        self.set_parameters([rclpy.parameter.Parameter("use_sim_time", rclpy.Parameter.Type.BOOL, True)])
+        self.set_parameters([Parameter("use_sim_time", Parameter.Type.BOOL, True)])
 
-        self.slam = SLAM(width=720, height=1120, resolution=0.05) # 36 x 56, 5cm resolution
+        # initialize a 36 x 56 meter map at 5 cm resolution
+        self.slam = SLAM(width=720, height=1120, resolution=0.05)
         self.linear_velocity = 0.0
         self.angular_velocity = 0.0
         self.odom_received = False
         self.last_scan_time = None
         self.scan_count = 0
         self.scan_interval = 0.5
+
+        # save maps locally in the ubuntu repository
+        self.save_dir = Path(__file__).resolve().parents[1] / "data" / "processed"
+        self.save_dir.mkdir(parents=True, exist_ok=True)
+        self.save_interval = 30.0
+        self.last_save_time = None
 
         self.create_subscription(Odometry, "/odom", self.odom_callback, qos_profile_sensor_data)
         self.create_subscription(LaserScan, "/scan", self.scan_callback, qos_profile_sensor_data)
@@ -55,12 +67,13 @@ class ROSSLAM(Node):
             dt = 0.0
         else:
             dt = current_time - self.last_scan_time
-            if dt < self.scan_interval:
+
+            if dt < 0:
+                self.last_scan_time = None
                 return
 
-        if dt < 0:
-            self.last_scan_time = None
-            return
+            if dt < self.scan_interval:
+                return
 
         self.last_scan_time = current_time
 
@@ -75,6 +88,7 @@ class ROSSLAM(Node):
 
         self.scan_count += 1
         self.publish_map(msg.header.stamp)
+
         pose_msg = PoseStamped()
         pose_msg.header.stamp = msg.header.stamp
         pose_msg.header.frame_id = "custom_map"
@@ -84,11 +98,22 @@ class ROSSLAM(Node):
         pose_msg.pose.orientation.w = math.cos(pose[2] / 2)
         self.pose_publisher.publish(pose_msg)
 
+        # autosave the first map and then every 30 simulated seconds
+        if self.last_save_time is None or current_time - self.last_save_time >= self.save_interval:
+            try:
+                self.save_map()
+                self.last_save_time = current_time
+            except Exception as exc:
+                self.get_logger().error(f"Map autosave failed: {exc}")
+
         if self.scan_count % 5 == 0:
             grid = self.slam.grid.grid
             free = np.count_nonzero(grid == 0)
             occupied = np.count_nonzero(grid == 1)
-            self.get_logger().info(f"Scans: {self.scan_count} | Pose: ({pose[0]:.2f}, {pose[1]:.2f}, {pose[2]:.2f}) | Free: {free} | Occupied: {occupied}")
+            self.get_logger().info(
+                f"Scans: {self.scan_count} | Pose: ({pose[0]:.2f}, {pose[1]:.2f}, {pose[2]:.2f}) | "
+                f"Free: {free} | Occupied: {occupied}"
+            )
 
     def publish_map(self, stamp):
         """Publish the custom occupancy grid as a ROS 2 OccupancyGrid message."""
@@ -104,15 +129,51 @@ class ROSSLAM(Node):
         msg.info.origin.position.y = -grid.height * grid.resolution / 2
         msg.info.origin.orientation.w = 1.0
 
-        # convert categorical occupancy values to ROS occupancy probabilities
+        # convert categorical occupancy values to ros occupancy probabilities
         values = np.where(grid.grid == 1, 100, grid.grid)
         msg.data = values.astype(np.int8).ravel().tolist()
 
         self.map_publisher.publish(msg)
 
+    def save_map(self):
+        """Save the occupancy map, SLAM state, and visualization to disk."""
+        grid = self.slam.grid
+
+        npz_path = self.save_dir / "custom_slam_latest.npz"
+        png_path = self.save_dir / "custom_slam_latest.png"
+        npz_tmp = self.save_dir / "custom_slam_latest.tmp.npz"
+        png_tmp = self.save_dir / "custom_slam_latest.tmp.png"
+
+        # preserve numerical mapping data and coordinate metadata
+        origin = np.array([
+            -grid.width * grid.resolution / 2,
+            -grid.height * grid.resolution / 2
+        ])
+
+        np.savez_compressed(
+            npz_tmp,
+            grid=grid.grid,
+            log_odds=grid.log_odds,
+            resolution=grid.resolution,
+            origin=origin,
+            pose=np.asarray(self.slam.pose),
+            scan_count=self.scan_count
+        )
+        os.replace(npz_tmp, npz_path)
+
+        # visualize unknown as gray, free as white, occupied as black
+        image = np.full(grid.grid.shape, 127, dtype=np.uint8)
+        image[grid.grid == 0] = 255
+        image[grid.grid == 1] = 0
+
+        Image.fromarray(np.flipud(image)).save(png_tmp)
+        os.replace(png_tmp, png_path)
+
+        self.get_logger().info(f"Occupancy map saved: {npz_path} and {png_path}")
+
 
 def main():
-    """Start the custom ROS 2 SLAM node."""
+    """Start custom ROS 2 SLAM and preserve the map on shutdown."""
     rclpy.init()
     node = ROSSLAM()
 
@@ -121,8 +182,15 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        if node.scan_count > 0:
+            try:
+                node.save_map()
+            except Exception as exc:
+                node.get_logger().error(f"Final map save failed: {exc}")
+
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":
