@@ -1,3 +1,4 @@
+import heapq
 import math
 import numpy as np
 from scipy.ndimage import distance_transform_edt
@@ -5,21 +6,10 @@ from robotics.frontier_exploration import find_frontiers
 
 
 def select_frontier_path(grid, planner, robot_cell, min_size=5, max_candidates=12, excluded_goals=None):
-    """
-    Find the nearest / lowest-cost reachable frontier using the existing A* planner.
-
-    Args:
-        grid: The project's OccupancyGrid instance.
-        planner: The existing PathPlanner instance.
-        robot_cell: Current robot position as (row, col).
-        min_size: Minimum number of cells in a frontier cluster.
-        max_candidates: Maximum candidate goals evaluated per cluster.
-
-    Returns:
-        A dictionary containing the frontier, goal, path, and path cost,
-        or None if no reachable frontier is found.
-    """
+    """Find the lowest-cost reachable frontier using a single Dijkstra search."""
     excluded_goals = set() if excluded_goals is None else set(excluded_goals)
+
+    # calculate obstacle inflation and movement costs only once
     planner.update_costmap()
 
     if not grid.in_bounds(*robot_cell) or planner.costmap[robot_cell]:
@@ -30,18 +20,13 @@ def select_frontier_path(grid, planner, robot_cell, min_size=5, max_candidates=1
     if not frontiers:
         return None
 
-    # identify the nearest safe cells along frontier boundaries
+    # identify safe candidate goals for each frontier cluster
     safe = ~planner.costmap
     _, nearest = distance_transform_edt(~safe, return_indices=True)
-
-    best = None
-    best_cost = math.inf
+    goals = {}
 
     for frontier in frontiers:
         cells = frontier["cells"]
-        candidates = set()
-
-        # sample locations along the frontier rather than only its center
         indices = np.linspace(0, len(cells) - 1, min(len(cells), max_candidates), dtype=int)
 
         for i in indices:
@@ -49,27 +34,47 @@ def select_frontier_path(grid, planner, robot_cell, min_size=5, max_candidates=1
             goal = (int(nearest[0, row, col]), int(nearest[1, row, col]))
 
             if goal != robot_cell and safe[goal] and goal not in excluded_goals:
-                candidates.add(goal)
+                goals.setdefault(goal, frontier)
 
-        # evaluate nearby candidates first
-        candidates = sorted(candidates, key=lambda p: math.hypot(p[0] - robot_cell[0], p[1] - robot_cell[1]))
+    if not goals:
+        return None
 
-        for goal in candidates:
-            path = planner.plan(tuple(robot_cell), goal)
+    # search outward from the robot using the existing movement costs
+    queue = [(0.0, robot_cell)]
+    distances = {robot_cell: 0.0}
+    came_from = {}
 
-            if len(path) < 2:
-                continue
+    while queue:
+        cost, current = heapq.heappop(queue)
 
-            # calculate the actual A* route cost
-            path_cost = 0.0
+        if cost > distances[current]:
+            continue
 
-            for a, b in zip(path[:-1], path[1:]):
-                step = math.hypot(b[0] - a[0], b[1] - a[1])
-                penalty = (planner.obstacle_cost[a] + planner.obstacle_cost[b]) / 2
-                path_cost += step * (1 + penalty)
+        # the first settled frontier goal has the lowest reachable path cost
+        if current in goals:
+            path = [current]
 
-            if path_cost < best_cost:
-                best_cost = path_cost
-                best = {"frontier": frontier, "goal": goal, "path": path, "path_cost": path_cost, "score": path_cost}
+            while current in came_from:
+                current = came_from[current]
+                path.append(current)
 
-    return best
+            path.reverse()
+            goal = path[-1]
+
+            return {
+                "frontier": goals[goal],
+                "goal": goal,
+                "path": path,
+                "path_cost": cost,
+                "score": cost
+            }
+
+        for neighbor, step_cost in planner.neighbors(current):
+            new_cost = cost + step_cost
+
+            if new_cost < distances.get(neighbor, math.inf):
+                distances[neighbor] = new_cost
+                came_from[neighbor] = current
+                heapq.heappush(queue, (new_cost, neighbor))
+
+    return None
