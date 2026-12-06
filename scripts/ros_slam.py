@@ -11,7 +11,6 @@ from nav_msgs.msg import Odometry, OccupancyGrid as OccupancyGridMsg
 from geometry_msgs.msg import PoseStamped
 
 from robotics.slam import SLAM
-import time
 
 
 class ROSSLAM(Node):
@@ -19,6 +18,7 @@ class ROSSLAM(Node):
 
     def __init__(self):
         super().__init__("custom_slam")
+        self.set_parameters([rclpy.parameter.Parameter("use_sim_time", rclpy.Parameter.Type.BOOL, True)])
 
         self.slam = SLAM(width=720, height=1120, resolution=0.05) # 36 x 56, 5cm resolution
         self.linear_velocity = 0.0
@@ -74,9 +74,7 @@ class ROSSLAM(Node):
         )
 
         self.scan_count += 1
-        t0 = time.perf_counter()
         self.publish_map(msg.header.stamp)
-        print(f"Map publishing: {time.perf_counter() - t0:.3f}s")
         pose_msg = PoseStamped()
         pose_msg.header.stamp = msg.header.stamp
         pose_msg.header.frame_id = "custom_map"

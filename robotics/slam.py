@@ -2,7 +2,6 @@ import numpy as np
 from robotics.odometry import Odometry
 from robotics.occupancy_grid import OccupancyGrid
 from robotics.scan_matching import ScanMatcher
-import time
 
 
 def normalize_angle(angle):
@@ -70,9 +69,8 @@ class SLAM:
         self.pose = (x, y, normalize_angle(yaw))
 
         # update the map only after correcting the robot's pose
-        t0 = time.perf_counter()
-        self.grid.update_from_scan(ranges, angle_min, angle_increment, range_min, range_max, self.pose)
-        print(f"Occupancy update: {time.perf_counter() - t0:.3f}s")
+        self.grid.update_from_scan(ranges, angle_min, angle_increment,
+                                   range_min, range_max, self.pose)
 
         return self.pose
 

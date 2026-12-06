@@ -19,6 +19,7 @@ class ROSExplorer(Node):
 
     def __init__(self):
         super().__init__("ros_explorer")
+        self.set_parameters([rclpy.parameter.Parameter("use_sim_time", rclpy.Parameter.Type.BOOL, True)])
 
         self.grid = None
         self.exploration = None
