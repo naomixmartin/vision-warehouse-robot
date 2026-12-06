@@ -142,6 +142,10 @@ class ROSExplorer(Node):
         # select frontier goals and follow them using a* and rpp
         v, omega = self.exploration.step(self.pose, map_updated=updated)
 
+        if self.exploration.last_event is not None:
+            self.get_logger().info(self.exploration.last_event)
+            self.exploration.last_event = None
+
         if self.exploration.status != self.previous_status or self.exploration.goal != self.previous_goal:
             self.get_logger().info(f"Exploration: {self.exploration.status} | Goal: {self.exploration.goal}")
             self.previous_status = self.exploration.status

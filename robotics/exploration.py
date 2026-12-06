@@ -18,6 +18,7 @@ class ExplorationCoordinator:
         self.failed_goals = set()
         self.visited_goals = set()
         self.status = "idle"
+        self.last_event = None
 
     def select_goal(self, pose):
         """Select a reachable frontier and begin navigation."""
@@ -72,12 +73,14 @@ class ExplorationCoordinator:
         command = self.navigation.compute_command(pose)
 
         if self.navigation.status == "goal_reached":
+            self.last_event = f"Goal reached: {self.goal}"
             self.visited_goals.add(self.goal)
             self.goal = None
             self.status = "idle"
             return 0.0, 0.0
 
         if self.navigation.status in ("blocked", "no_path"):
+            self.last_event = f"Goal abandoned: {self.goal} | Reason: {self.navigation.status}"
             self.failed_goals.add(self.goal)
             self.goal = None
             self.status = "idle"
