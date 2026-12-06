@@ -1,7 +1,6 @@
 import numpy as np
 from scipy.ndimage import distance_transform_edt
 from robotics.lidar import scan_to_points
-import time
 
 class ScanMatcher:
     def __init__(self, grid, search_distance=0.2, search_angle=np.deg2rad(10),
@@ -63,10 +62,7 @@ class ScanMatcher:
             return predicted_pose
 
         # calculate distance to the nearest mapped obstacle in meters
-        t0 = time.perf_counter()
         self.distance_field = distance_transform_edt(~occupied) * self.grid.resolution
-        t1 = time.perf_counter()
-        print(f"Distance field: {t1 - t0:.3f}s")
 
         # reuse our lidar conversion method
         filtered_ranges = np.where(valid, ranges, np.nan)
@@ -84,8 +80,6 @@ class ScanMatcher:
         dy_values = dx_values
         angle_values = np.arange(-self.search_angle, self.search_angle + self.angle_step / 2, self.angle_step)
 
-        t2 = time.perf_counter()
-
         for dx in dx_values:
             for dy in dy_values:
                 for da in angle_values:
@@ -96,5 +90,4 @@ class ScanMatcher:
                         best_score = score
                         best_pose = candidate
 
-        print(f"Pose search: {time.perf_counter() - t2:.3f}s")
         return best_pose
