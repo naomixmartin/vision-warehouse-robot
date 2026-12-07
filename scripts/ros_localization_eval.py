@@ -1,9 +1,8 @@
 
-"""Evaluate custom SLAM trajectory accuracy against Gazebo ground truth."""
+"""Compare custom SLAM and wheel odometry against simulator ground truth."""
 
 import csv
 import math
-import threading
 from collections import deque
 from pathlib import Path
 
@@ -13,10 +12,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 import rclpy
 from geometry_msgs.msg import PoseStamped
-from gz.msgs10.pose_v_pb2 import Pose_V
-from gz.transport13 import Node as GazeboNode
+from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.parameter import Parameter
+from rclpy.qos import qos_profile_sensor_data
 
 
 def normalize_angle(angle):
@@ -29,179 +28,226 @@ def yaw_from_quaternion(q):
     return math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
 
 
-def rotate(x, y, angle):
+def timestamp_of(msg):
+    """Return the message timestamp in seconds."""
+    stamp = msg.header.stamp
+    return stamp.sec + stamp.nanosec * 1e-9
+
+
+def pose_of(pose):
+    """Extract planar position and heading."""
+    return (pose.position.x, pose.position.y, yaw_from_quaternion(pose.orientation))
+
+
+def rotate(x, y, yaw):
     """Rotate a two-dimensional vector."""
-    c, s = math.cos(angle), math.sin(angle)
+    c, s = math.cos(yaw), math.sin(yaw)
     return c * x - s * y, s * x + c * y
 
 
 def relative_motion(start, end):
-    """Express movement between two poses in the starting pose's frame."""
+    """Calculate relative motion in the starting pose's frame."""
     dx, dy = end[0] - start[0], end[1] - start[1]
     x, y = rotate(dx, dy, -start[2])
     return x, y, normalize_angle(end[2] - start[2])
 
 
+def align_pose(pose, initial, initial_truth):
+    """Transform a trajectory into the ground-truth frame."""
+    yaw_offset = normalize_angle(initial_truth[2] - initial[2])
+    dx, dy = pose[0] - initial[0], pose[1] - initial[1]
+    x, y = rotate(dx, dy, yaw_offset)
+    return (initial_truth[0] + x, initial_truth[1] + y, normalize_angle(pose[2] + yaw_offset))
+
+
 class LocalizationEvaluator(Node):
-    """Measure absolute and relative localization errors against Gazebo."""
+    """Evaluate odometry and SLAM using synchronized simulator poses."""
 
     def __init__(self):
         super().__init__("localization_evaluator")
         self.set_parameters([Parameter("use_sim_time", Parameter.Type.BOOL, True)])
 
-        self.ground_truth = deque(maxlen=1000)
-        self.lock = threading.Lock()
-        self.initial_slam = None
-        self.initial_truth = None
-        self.previous_rpe_sample = None
-        self.rpe_interval = 2.0
-        self.max_time_difference = 0.3
+        self.truth_history = deque(maxlen=3000)
+        self.odom_history = deque(maxlen=3000)
+        self.pending_slam = deque(maxlen=300)
         self.records = []
+        self.initial = None
+        self.previous_rpe = None
+        self.rpe_interval = 2.0
+        self.time_tolerance = 0.05
+        self.last_rpe = None
 
         self.output_dir = Path(__file__).resolve().parents[1] / "data" / "processed"
         self.output_dir.mkdir(parents=True, exist_ok=True)
-        self.output_path = self.output_dir / "localization_eval.csv"
+        self.csv_path = self.output_dir / "localization_eval.csv"
 
-        self.file = open(self.output_path, "w", newline="")
-        self.writer = csv.writer(self.file)
-        self.writer.writerow([
-            "sim_time", "slam_x", "slam_y", "slam_yaw",
-            "truth_x", "truth_y", "truth_yaw",
-            "aligned_truth_x", "aligned_truth_y",
-            "ate_position_m", "ate_heading_deg",
-            "rpe_translation_m", "rpe_rotation_deg",
-            "rpe_interval_s", "time_difference_s"
-        ])
+        self.fields = [
+            "sim_time", "truth_x", "truth_y", "truth_yaw",
+            "odom_x", "odom_y", "odom_yaw",
+            "slam_x", "slam_y", "slam_yaw",
+            "aligned_odom_x", "aligned_odom_y",
+            "aligned_slam_x", "aligned_slam_y",
+            "odom_ate_m", "slam_ate_m",
+            "odom_heading_error_deg", "slam_heading_error_deg",
+            "odom_rpe_m", "slam_rpe_m",
+            "odom_rpe_rotation_deg", "slam_rpe_rotation_deg",
+            "rpe_interval_s", "truth_time_difference_s", "odom_time_difference_s"
+        ]
+
+        self.file = open(self.csv_path, "w", newline="")
+        self.writer = csv.DictWriter(self.file, fieldnames=self.fields)
+        self.writer.writeheader()
         self.file.flush()
 
-        self.gz_node = GazeboNode()
-        self.topic = "/world/warehouse/dynamic_pose/info"
-
-        if not self.gz_node.subscribe(Pose_V, self.topic, self.gazebo_callback):
-            raise RuntimeError(f"Could not subscribe to {self.topic}")
-
+        self.create_subscription(Odometry, "/sim_ground_truth_pose", self.truth_callback, qos_profile_sensor_data)
+        self.create_subscription(Odometry, "/odom", self.odom_callback, qos_profile_sensor_data)
         self.create_subscription(PoseStamped, "/custom_pose", self.slam_callback, 10)
-        self.get_logger().info(f"Localization evaluation started. Saving to {self.output_path}")
 
-    def gazebo_callback(self, msg):
-        """Collect the TurtleBot's named ground-truth model pose."""
-        stamp = msg.header.stamp
-        timestamp = stamp.sec + stamp.nsec * 1e-9
-        if timestamp <= 0:
-            return
+        self.get_logger().info(f"Three-way localization evaluation started: {self.csv_path}")
 
-        for pose in msg.pose:
-            if pose.name != "turtlebot4":
-                continue
+    def truth_callback(self, msg):
+        """Store simulator ground-truth poses."""
+        timestamp = timestamp_of(msg)
+        if timestamp > 0:
+            self.truth_history.append((timestamp, pose_of(msg.pose.pose)))
+            self.match_pending()
 
-            value = (pose.position.x, pose.position.y, yaw_from_quaternion(pose.orientation))
-
-            with self.lock:
-                self.ground_truth.append((timestamp, value))
-            break
+    def odom_callback(self, msg):
+        """Store raw wheel-odometry poses."""
+        timestamp = timestamp_of(msg)
+        if timestamp > 0:
+            self.odom_history.append((timestamp, pose_of(msg.pose.pose)))
+            self.match_pending()
 
     def slam_callback(self, msg):
-        """Match poses and calculate absolute and relative errors."""
-        stamp = msg.header.stamp
-        timestamp = stamp.sec + stamp.nanosec * 1e-9
+        """Queue SLAM poses until matching measurements are available."""
+        timestamp = timestamp_of(msg)
+        if timestamp > 0:
+            self.pending_slam.append((timestamp, pose_of(msg.pose)))
+            self.match_pending()
 
-        if timestamp <= 0:
+    def nearest(self, history, timestamp):
+        """Find a pose within the allowed simulation-time tolerance."""
+        if not history:
+            return None
+
+        sample = min(history, key=lambda item: abs(item[0] - timestamp))
+        return sample if abs(sample[0] - timestamp) <= self.time_tolerance else None
+
+    def match_pending(self):
+        """Process SLAM samples once ground truth and odometry are available."""
+        if not self.truth_history or not self.odom_history:
             return
 
-        p, q = msg.pose.position, msg.pose.orientation
-        slam = (p.x, p.y, yaw_from_quaternion(q))
+        remaining = deque(maxlen=300)
 
-        with self.lock:
-            if not self.ground_truth:
-                return
-            gt_time, truth = min(self.ground_truth, key=lambda item: abs(item[0] - timestamp))
+        while self.pending_slam:
+            timestamp, slam = self.pending_slam.popleft()
+            truth_sample = self.nearest(self.truth_history, timestamp)
+            odom_sample = self.nearest(self.odom_history, timestamp)
 
-        time_difference = abs(gt_time - timestamp)
+            if truth_sample is not None and odom_sample is not None:
+                self.record_sample(timestamp, truth_sample, odom_sample, slam)
+            elif timestamp >= min(self.truth_history[-1][0], self.odom_history[-1][0]) - 0.3:
+                remaining.append((timestamp, slam))
 
-        if time_difference > self.max_time_difference:
-            return
+        self.pending_slam = remaining
 
-        if self.initial_slam is None:
-            self.initial_slam = slam
-            self.initial_truth = truth
+    def record_sample(self, timestamp, truth_sample, odom_sample, slam):
+        """Calculate errors for a synchronized set of robot poses."""
+        truth_time, truth = truth_sample
+        odom_time, odom = odom_sample
 
-        # align the initial ground-truth pose to the initial slam pose
-        yaw_offset = normalize_angle(self.initial_slam[2] - self.initial_truth[2])
-        dx = truth[0] - self.initial_truth[0]
-        dy = truth[1] - self.initial_truth[1]
-        aligned_dx, aligned_dy = rotate(dx, dy, yaw_offset)
-        aligned_x = self.initial_slam[0] + aligned_dx
-        aligned_y = self.initial_slam[1] + aligned_dy
+        if self.initial is None:
+            self.initial = {"truth": truth, "odom": odom, "slam": slam}
 
-        # absolute trajectory error after initial-pose alignment
-        ate_position = math.hypot(slam[0] - aligned_x, slam[1] - aligned_y)
-        ate_heading = math.degrees(normalize_angle(slam[2] - truth[2] - yaw_offset))
+        aligned_odom = align_pose(odom, self.initial["odom"], self.initial["truth"])
+        aligned_slam = align_pose(slam, self.initial["slam"], self.initial["truth"])
 
-        # relative pose error over approximately two simulated seconds
-        rpe_translation = math.nan
-        rpe_rotation = math.nan
+        odom_ate = math.hypot(aligned_odom[0] - truth[0], aligned_odom[1] - truth[1])
+        slam_ate = math.hypot(aligned_slam[0] - truth[0], aligned_slam[1] - truth[1])
+
+        odom_heading = math.degrees(normalize_angle(aligned_odom[2] - truth[2]))
+        slam_heading = math.degrees(normalize_angle(aligned_slam[2] - truth[2]))
+
+        odom_rpe = math.nan
+        slam_rpe = math.nan
+        odom_rpe_rotation = math.nan
+        slam_rpe_rotation = math.nan
         rpe_duration = math.nan
 
-        if self.previous_rpe_sample is None:
-            self.previous_rpe_sample = (timestamp, slam, truth)
+        if self.previous_rpe is None:
+            self.previous_rpe = (timestamp, truth, odom, slam)
         else:
-            previous_time, previous_slam, previous_truth = self.previous_rpe_sample
+            previous_time, previous_truth, previous_odom, previous_slam = self.previous_rpe
+            rpe_duration = timestamp - previous_time
 
-            if timestamp - previous_time >= self.rpe_interval:
-                slam_delta = relative_motion(previous_slam, slam)
+            if rpe_duration >= self.rpe_interval:
                 truth_delta = relative_motion(previous_truth, truth)
+                odom_delta = relative_motion(previous_odom, odom)
+                slam_delta = relative_motion(previous_slam, slam)
 
-                rpe_translation = math.hypot(slam_delta[0] - truth_delta[0], slam_delta[1] - truth_delta[1])
-                rpe_rotation = math.degrees(normalize_angle(slam_delta[2] - truth_delta[2]))
-                rpe_duration = timestamp - previous_time
-                self.previous_rpe_sample = (timestamp, slam, truth)
+                odom_rpe = math.hypot(odom_delta[0] - truth_delta[0], odom_delta[1] - truth_delta[1])
+                slam_rpe = math.hypot(slam_delta[0] - truth_delta[0], slam_delta[1] - truth_delta[1])
+                odom_rpe_rotation = math.degrees(normalize_angle(odom_delta[2] - truth_delta[2]))
+                slam_rpe_rotation = math.degrees(normalize_angle(slam_delta[2] - truth_delta[2]))
+
+                self.previous_rpe = (timestamp, truth, odom, slam)
+                self.last_rpe = (odom_rpe, slam_rpe)
+            else:
+                rpe_duration = math.nan
 
         record = {
             "sim_time": timestamp,
-            "slam_x": slam[0], "slam_y": slam[1], "slam_yaw": slam[2],
             "truth_x": truth[0], "truth_y": truth[1], "truth_yaw": truth[2],
-            "aligned_truth_x": aligned_x, "aligned_truth_y": aligned_y,
-            "ate_position_m": ate_position, "ate_heading_deg": ate_heading,
-            "rpe_translation_m": rpe_translation, "rpe_rotation_deg": rpe_rotation,
-            "rpe_interval_s": rpe_duration, "time_difference_s": time_difference
+            "odom_x": odom[0], "odom_y": odom[1], "odom_yaw": odom[2],
+            "slam_x": slam[0], "slam_y": slam[1], "slam_yaw": slam[2],
+            "aligned_odom_x": aligned_odom[0], "aligned_odom_y": aligned_odom[1],
+            "aligned_slam_x": aligned_slam[0], "aligned_slam_y": aligned_slam[1],
+            "odom_ate_m": odom_ate, "slam_ate_m": slam_ate,
+            "odom_heading_error_deg": odom_heading, "slam_heading_error_deg": slam_heading,
+            "odom_rpe_m": odom_rpe, "slam_rpe_m": slam_rpe,
+            "odom_rpe_rotation_deg": odom_rpe_rotation, "slam_rpe_rotation_deg": slam_rpe_rotation,
+            "rpe_interval_s": rpe_duration,
+            "truth_time_difference_s": abs(truth_time - timestamp),
+            "odom_time_difference_s": abs(odom_time - timestamp)
         }
 
         self.records.append(record)
-        self.writer.writerow(record.values())
+        self.writer.writerow(record)
         self.file.flush()
 
         if len(self.records) % 5 == 0:
+            rpe_text = "Not yet calculated" if self.last_rpe is None else f"Odom {self.last_rpe[0]:.3f} m | SLAM {self.last_rpe[1]:.3f} m"
             self.get_logger().info(
-                f"Samples: {len(self.records)} | ATE: {ate_position:.3f} m | "
-                f"Heading: {ate_heading:.2f} deg | RPE: {rpe_translation:.3f} m"
+                f"Samples: {len(self.records)} | ATE: Odom {odom_ate:.3f} m, SLAM {slam_ate:.3f} m | RPE: {rpe_text}"
             )
 
     def save_results(self):
-        """Save accuracy summaries and trajectory visualizations."""
+        """Save accuracy summaries and trajectory plots."""
         if not self.records:
-            self.get_logger().warning("No matched poses collected.")
+            self.get_logger().warning("No synchronized samples collected.")
             return
 
-        timestamps = np.array([r["sim_time"] for r in self.records])
-        times = timestamps - timestamps[0]
-        ate = np.array([r["ate_position_m"] for r in self.records])
-        rpe = np.array([r["rpe_translation_m"] for r in self.records])
-        valid_rpe = rpe[np.isfinite(rpe)]
+        times = np.array([r["sim_time"] for r in self.records])
+        times -= times[0]
 
-        ate_rmse = float(np.sqrt(np.mean(ate ** 2)))
-        self.get_logger().info(f"ATE RMSE: {ate_rmse:.3f} m")
+        for metric in ["ate", "rpe"]:
+            for source in ["odom", "slam"]:
+                values = np.array([r[f"{source}_{metric}_m"] for r in self.records])
+                valid = values[np.isfinite(values)]
 
-        if len(valid_rpe):
-            rpe_rmse = float(np.sqrt(np.mean(valid_rpe ** 2)))
-            self.get_logger().info(f"RPE translation RMSE: {rpe_rmse:.3f} m")
+                if len(valid):
+                    rmse = np.sqrt(np.mean(valid ** 2))
+                    self.get_logger().info(f"{source.upper()} {metric.upper()} RMSE: {rmse:.3f} m")
 
-        # compare the estimated and aligned ground-truth trajectories
         plt.figure(figsize=(8, 7))
-        plt.plot([r["slam_x"] for r in self.records], [r["slam_y"] for r in self.records], label="Custom SLAM")
-        plt.plot([r["aligned_truth_x"] for r in self.records], [r["aligned_truth_y"] for r in self.records], label="Gazebo ground truth")
+        plt.plot([r["truth_x"] for r in self.records], [r["truth_y"] for r in self.records], label="Ground truth")
+        plt.plot([r["aligned_odom_x"] for r in self.records], [r["aligned_odom_y"] for r in self.records], label="Wheel odometry")
+        plt.plot([r["aligned_slam_x"] for r in self.records], [r["aligned_slam_y"] for r in self.records], label="Custom SLAM")
         plt.xlabel("X (m)")
         plt.ylabel("Y (m)")
-        plt.title("SLAM vs. Ground-Truth Trajectory")
+        plt.title("Robot Trajectory Comparison")
         plt.axis("equal")
         plt.legend()
         plt.grid(True)
@@ -209,23 +255,23 @@ class LocalizationEvaluator(Node):
         plt.savefig(self.output_dir / "localization_trajectory.png", dpi=150)
         plt.close()
 
-        # plot position errors over simulation time
-        plt.figure(figsize=(8, 5))
-        plt.plot(times, ate, label="ATE position error")
-        plt.plot(times, rpe, label="RPE translation error")
-        plt.xlabel("Simulation time elapsed (s)")
-        plt.ylabel("Error (m)")
-        plt.title("Localization Error Over Time")
-        plt.legend()
-        plt.grid(True)
-        plt.tight_layout()
-        plt.savefig(self.output_dir / "localization_errors.png", dpi=150)
-        plt.close()
+        for metric, title in [("ate", "Absolute Trajectory Error"), ("rpe", "Relative Pose Error")]:
+            plt.figure(figsize=(8, 5))
+            plt.plot(times, [r[f"odom_{metric}_m"] for r in self.records], label="Wheel odometry")
+            plt.plot(times, [r[f"slam_{metric}_m"] for r in self.records], label="Custom SLAM")
+            plt.xlabel("Simulation time elapsed (s)")
+            plt.ylabel("Translation error (m)")
+            plt.title(title)
+            plt.legend()
+            plt.grid(True)
+            plt.tight_layout()
+            plt.savefig(self.output_dir / f"localization_{metric}.png", dpi=150)
+            plt.close()
 
-        self.get_logger().info(f"Evaluation files saved to {self.output_dir}")
+        self.get_logger().info(f"Evaluation saved to {self.output_dir}")
 
     def close(self):
-        """Save visualizations and close the CSV file."""
+        """Save the results and close the CSV file."""
         try:
             self.save_results()
         finally:
@@ -233,7 +279,7 @@ class LocalizationEvaluator(Node):
 
 
 def main():
-    """Run localization evaluation without modifying SLAM or navigation."""
+    """Run the three-way localization evaluator."""
     rclpy.init()
     node = LocalizationEvaluator()
 
