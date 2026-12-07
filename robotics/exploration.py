@@ -80,7 +80,8 @@ class ExplorationCoordinator:
             return 0.0, 0.0
 
         if self.navigation.status in ("blocked", "no_path"):
-            self.last_event = f"Goal abandoned: {self.goal} | Reason: {self.navigation.status}"
+            reason = self.navigation.last_block_reason if self.navigation.status == "blocked" else self.navigation.status
+            self.last_event = f"Goal abandoned: {self.goal} | Reason: {reason}"
             self.failed_goals.add(self.goal)
             self.goal = None
             self.status = "idle"

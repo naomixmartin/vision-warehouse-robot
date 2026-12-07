@@ -24,6 +24,7 @@ class NavigationCoordinator:
 
         if self.planner.is_collision(pose[0], pose[1]):
             self.status = "blocked"
+            self.last_block_reason = "robot_inside_inflated_obstacle"
             return False
 
         path_cells = self.planner.plan(start_cell, goal_cell)
@@ -70,6 +71,7 @@ class NavigationCoordinator:
 
         if self.planner.is_collision(pose[0], pose[1]):
             self.status = "blocked"
+            self.last_block_reason = "robot_inside_inflated_obstacle"
             return 0.0, 0.0
 
         if self.route_blocked(pose):
@@ -83,8 +85,10 @@ class NavigationCoordinator:
         if self.controller.status == "goal_reached":
             self.status = "goal_reached"
 
+
         elif self.controller.status == "collision_blocked":
             self.status = "blocked"
+            self.last_block_reason = "path_following_collision"
             return 0.0, 0.0
 
         return v, omega
