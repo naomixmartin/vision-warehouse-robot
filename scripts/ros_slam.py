@@ -3,6 +3,7 @@
 
 import math
 import os
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -27,12 +28,11 @@ class ROSSLAM(Node):
 
         # initialize a 36 x 56 meter map at 5 cm resolution
         self.slam = SLAM(width=720, height=1120, resolution=0.05)
-        self.linear_velocity = 0.0
-        self.angular_velocity = 0.0
-        self.odom_received = False
+        self.odom_history = deque(maxlen=2000)
         self.last_scan_time = None
         self.scan_count = 0
         self.scan_interval = 0.5
+        self.odom_tolerance = 0.1
 
         # save maps locally in the ubuntu repository
         self.save_dir = Path(__file__).resolve().parents[1] / "data" / "processed"
@@ -50,42 +50,87 @@ class ROSSLAM(Node):
         self.get_logger().info("Custom SLAM started. Waiting for LiDAR and odometry...")
 
     def odom_callback(self, msg):
-        """Store the latest measured robot velocities."""
-        self.linear_velocity = msg.twist.twist.linear.x
-        self.angular_velocity = msg.twist.twist.angular.z
-        self.odom_received = True
+        """Store timestamped robot odometry poses."""
+        stamp = msg.header.stamp
+        timestamp = stamp.sec + stamp.nanosec * 1e-9
+
+        if timestamp <= 0:
+            return
+
+        p = msg.pose.pose.position
+        q = msg.pose.pose.orientation
+        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        pose = (p.x, p.y, yaw)
+
+        # discard old measurements if simulation time resets
+        if self.odom_history and timestamp < self.odom_history[-1][0]:
+            self.odom_history.clear()
+
+        self.odom_history.append((timestamp, pose))
+
+    def odom_at_time(self, timestamp):
+        """Interpolate an odometry pose at a LiDAR scan timestamp."""
+        if not self.odom_history:
+            return None
+
+        history = list(self.odom_history)
+
+        # interpolate position and heading between surrounding measurements
+        for i in range(1, len(history)):
+            t0, p0 = history[i - 1]
+            t1, p1 = history[i]
+
+            if t0 <= timestamp <= t1 and t1 > t0:
+                alpha = (timestamp - t0) / (t1 - t0)
+                dtheta = (p1[2] - p0[2] + math.pi) % (2 * math.pi) - math.pi
+
+                return (
+                    p0[0] + alpha * (p1[0] - p0[0]),
+                    p0[1] + alpha * (p1[1] - p0[1]),
+                    (p0[2] + alpha * dtheta + math.pi) % (2 * math.pi) - math.pi
+                )
+
+        # allow a nearby measurement when interpolation is unavailable
+        closest_time, closest_pose = min(history, key=lambda item: abs(item[0] - timestamp))
+        return closest_pose if abs(closest_time - timestamp) <= self.odom_tolerance else None
 
     def scan_callback(self, msg):
         """Predict robot motion, match the scan, and update the occupancy map."""
-        if not self.odom_received:
+        if not self.odom_history:
             return
 
         stamp = msg.header.stamp
         current_time = stamp.sec + stamp.nanosec * 1e-9
 
-        if self.last_scan_time is None:
-            dt = 0.0
-        else:
+        if current_time <= 0:
+            return
+
+        if self.last_scan_time is not None:
             dt = current_time - self.last_scan_time
 
             if dt < 0:
                 self.last_scan_time = None
+                self.odom_history.clear()
+                self.get_logger().warning("Simulation time moved backward. Resetting timestamp history.")
                 return
 
             if dt < self.scan_interval:
                 return
 
-        self.last_scan_time = current_time
+        odom_pose = self.odom_at_time(current_time)
+        if odom_pose is None:
+            self.get_logger().warning("Skipping scan: no sufficiently recent odometry pose.", throttle_duration_sec=5.0)
+            return
 
         # rotate lidar measurements into the base_link coordinate frame
         angle_min = msg.angle_min + math.pi / 2
 
         pose = self.slam.update(
             msg.ranges, angle_min, msg.angle_increment,
-            msg.range_min, msg.range_max,
-            self.linear_velocity, self.angular_velocity, dt
+            msg.range_min, msg.range_max, odom_pose
         )
 
+        self.last_scan_time = current_time
         self.scan_count += 1
         self.publish_map(msg.header.stamp)
 
@@ -169,7 +214,10 @@ class ROSSLAM(Node):
         Image.fromarray(np.flipud(image)).save(png_tmp)
         os.replace(png_tmp, png_path)
 
-        # self.get_logger().info(f"Occupancy map saved: {npz_path} and {png_path}")
+    def main_cleanup(self):
+        """Save the latest occupancy map when shutting down."""
+        if self.scan_count > 0:
+            self.save_map()
 
 
 def main():
@@ -182,11 +230,10 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        if node.scan_count > 0:
-            try:
-                node.save_map()
-            except Exception as exc:
-                node.get_logger().error(f"Final map save failed: {exc}")
+        try:
+            node.main_cleanup()
+        except Exception as exc:
+            node.get_logger().error(f"Final map save failed: {exc}")
 
         node.destroy_node()
         if rclpy.ok():
