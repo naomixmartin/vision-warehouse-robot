@@ -160,6 +160,15 @@ class ROSSLAM(Node):
                 f"Free: {free} | Occupied: {occupied}"
             )
 
+        if self.scan_count % 5 == 0:
+            matcher = self.slam.matcher
+            self.get_logger().info(
+                f"Scan matching | Accepted: {matcher.last_accepted} | "
+                f"Correction: {matcher.last_correction_m:.3f} m, "
+                f"{matcher.last_correction_deg:.2f} deg | "
+                f"Score gain: {matcher.last_score_gain:.4f}"
+            )
+
     def publish_map(self, stamp):
         """Publish the custom occupancy grid as a ROS 2 OccupancyGrid message."""
         grid = self.slam.grid
