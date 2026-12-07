@@ -87,11 +87,6 @@ class LocalizationEvaluator(Node):
         """Collect the TurtleBot's named ground-truth model pose."""
         stamp = msg.header.stamp
         timestamp = stamp.sec + stamp.nsec * 1e-9
-
-        # fall back to the ros simulation clock if gazebo omits its timestamp
-        if timestamp <= 0:
-            timestamp = self.get_clock().now().nanoseconds * 1e-9
-
         if timestamp <= 0:
             return
 
