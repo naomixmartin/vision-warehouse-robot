@@ -12,6 +12,7 @@ from robotics.path_planning import PathPlanner
 from robotics.path_following import RegulatedPurePursuit
 from robotics.navigation import NavigationCoordinator
 from robotics.exploration import ExplorationCoordinator
+from robotics.docking import ensure_undocked
 
 
 class ROSExplorer(Node):
@@ -40,7 +41,6 @@ class ROSExplorer(Node):
         self.create_subscription(OccupancyGridMsg, "/custom_map", self.map_callback, qos)
         self.create_subscription(PoseStamped, "/custom_pose", self.pose_callback, 10)
         self.create_subscription(LaserScan, "/scan", self.scan_callback, qos_profile_sensor_data)
-        self.create_timer(0.1, self.control_loop)
 
         self.get_logger().info("Waiting for custom SLAM map, pose, and LiDAR...")
 
@@ -173,12 +173,21 @@ def main():
     node = ROSExplorer()
 
     try:
-        rclpy.spin(node)
+        ensure_undocked(node)
+        node.create_timer(0.1, node.control_loop)
+
+        while rclpy.ok() and not node.finished:
+            rclpy.spin_once(node, timeout_sec=0.1)
+
     except KeyboardInterrupt:
         pass
+
     finally:
-        node.publish_velocity(0.0, 0.0)
+        if rclpy.ok():
+            node.publish_velocity(0.0, 0.0)
+
         node.destroy_node()
+
         if rclpy.ok():
             rclpy.shutdown()
 
