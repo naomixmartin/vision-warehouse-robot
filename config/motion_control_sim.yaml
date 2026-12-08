@@ -1,0 +1,3 @@
+/motion_control:
+  ros__parameters:
+    reflexes.REFLEX_CLIFF: false

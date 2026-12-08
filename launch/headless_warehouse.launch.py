@@ -12,6 +12,8 @@ from launch.actions import (
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch.actions import GroupAction
+from launch_ros.actions import SetParametersFromFile
 
 
 def generate_launch_description():
@@ -85,6 +87,14 @@ def generate_launch_description():
         }.items()
     )
 
+    # load simulation-specific controller parameters
+    config_file = str(Path(__file__).resolve().parents[1] / "config" / "motion_control_sim.yaml")
+
+    robot_group = GroupAction([
+        SetParametersFromFile(config_file),
+        robot_spawn,
+    ])
+
     return LaunchDescription([
         DeclareLaunchArgument(
             "model",
@@ -94,5 +104,5 @@ def generate_launch_description():
         set_resource_path,
         gazebo,
         clock_bridge,
-        robot_spawn,
+        robot_group,
     ])
