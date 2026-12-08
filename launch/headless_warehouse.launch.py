@@ -93,7 +93,7 @@ def generate_launch_description():
     robot_group = GroupAction([
         SetParametersFromFile(config_file),
         robot_spawn,
-    ])
+    ], scoped=False)
 
     return LaunchDescription([
         DeclareLaunchArgument(
