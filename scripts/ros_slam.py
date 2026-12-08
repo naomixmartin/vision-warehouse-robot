@@ -282,7 +282,7 @@ class ROSSLAM(Node):
         Image.fromarray(np.flipud(image)).save(png_tmp)
         os.replace(png_tmp, png_path)
 
-        self.get_logger().info(f"Map saved: {png_path}")
+        # self.get_logger().info(f"Map saved: {png_path}")
 
     def main_cleanup(self):
         """Save the latest occupancy map when shutting down."""
