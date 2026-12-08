@@ -1,5 +1,6 @@
 from robotics.frontier_exploration import find_frontiers
 from robotics.frontier_navigation import select_frontier_path
+import math
 
 
 class ExplorationCoordinator:
@@ -22,6 +23,8 @@ class ExplorationCoordinator:
         self.total_recoveries = 0
         self.retry_rounds = 0
 
+        self.failed_goal_radius = 0.5
+
     def select_goal(self, pose):
         """Select a reachable frontier and begin navigation."""
         robot_cell = self.grid.world_to_grid(pose[0], pose[1])
@@ -30,7 +33,7 @@ class ExplorationCoordinator:
             self.status = "waiting_for_map"
             return False
 
-        excluded = self.failed_goals | self.visited_goals
+        excluded = self.excluded_goals()
         result = select_frontier_path(self.grid, self.navigation.planner, robot_cell, min_size=self.min_frontier_size, excluded_goals=excluded)
 
         if result is None:
@@ -72,6 +75,7 @@ class ExplorationCoordinator:
 
         if self.goal is not None:
             self.failed_goals.add(self.goal)
+            print(f"Excluding frontier goals within {self.failed_goal_radius:.2f} m of {self.goal}", flush=True)
 
         self.goal = None
         self.recovery_attempts = 0
@@ -136,3 +140,19 @@ class ExplorationCoordinator:
             self.retry_rounds = 0
 
         self.status = "idle"
+
+    def excluded_goals(self):
+        """Exclude visited goals and regions surrounding failed goals."""
+        excluded = set(self.visited_goals)
+        radius = math.ceil(self.failed_goal_radius / self.grid.resolution)
+
+        for row, col in self.failed_goals:
+            for dr in range(-radius, radius + 1):
+                for dc in range(-radius, radius + 1):
+                    if math.hypot(dr, dc) * self.grid.resolution <= self.failed_goal_radius:
+                        cell = (row + dr, col + dc)
+
+                        if self.grid.in_bounds(*cell):
+                            excluded.add(cell)
+
+        return excluded
