@@ -7,6 +7,7 @@ from rclpy.parameter import Parameter
 from rclpy.qos import qos_profile_sensor_data
 from geometry_msgs.msg import TwistStamped
 from sensor_msgs.msg import LaserScan
+from robotics.docking import ensure_undocked
 
 
 class MappingMotion(Node):
@@ -16,7 +17,6 @@ class MappingMotion(Node):
 
         self.publisher = self.create_publisher(TwistStamped, "/cmd_vel", 10)
         self.create_subscription(LaserScan, "/scan", self.scan_callback, qos_profile_sensor_data)
-        self.create_timer(0.1, self.step)
 
         self.start = None
         self.last_scan = None
@@ -116,10 +116,15 @@ def main():
     node = MappingMotion()
 
     try:
+        ensure_undocked(node)
+        node.create_timer(0.1, node.step)
+
         while rclpy.ok() and not node.finished:
             rclpy.spin_once(node, timeout_sec=0.1)
+
     except KeyboardInterrupt:
         pass
+
     finally:
         if rclpy.ok():
             node.publish()
