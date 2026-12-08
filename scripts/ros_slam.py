@@ -42,8 +42,8 @@ class ROSSLAM(Node):
         self.scan_interval = 0.5
         self.odom_tolerance = 0.1
 
-        # save maps locally in the ubuntu repository
-        self.save_dir = Path(__file__).resolve().parents[1] / "data" / "processed"
+        # save maps separately for each experiment
+        self.save_dir = Path(__file__).resolve().parents[1] / "data" / "processed" / self.pose_mode
         self.save_dir.mkdir(parents=True, exist_ok=True)
         self.save_interval = 30.0
         self.last_save_time = None
@@ -254,7 +254,7 @@ class ROSSLAM(Node):
         """Save occupancy data and visualization to disk."""
         grid = self.slam.grid
 
-        stem = f"{self.pose_mode}_latest"
+        stem = "map"
         npz_path = self.save_dir / f"{stem}.npz"
         png_path = self.save_dir / f"{stem}.png"
         npz_tmp = self.save_dir / f"{stem}.tmp.npz"
@@ -281,8 +281,6 @@ class ROSSLAM(Node):
 
         Image.fromarray(np.flipud(image)).save(png_tmp)
         os.replace(png_tmp, png_path)
-
-        # self.get_logger().info(f"Map saved: {png_path}")
 
     def main_cleanup(self):
         """Save the latest occupancy map when shutting down."""
