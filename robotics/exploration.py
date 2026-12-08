@@ -94,15 +94,30 @@ class ExplorationCoordinator:
         self.recovery_attempts += 1
         self.total_recoveries += 1
 
+        # preserve the remaining route before replanning
+        controller = self.navigation.controller
+        old_path = controller.path[controller.progress_index:]
+
         self.navigation.update_map()
         self.navigation.replans += 1
 
-        if self.navigation.plan_route(pose):
-            self.last_event = f"Recovery replan {self.recovery_attempts}/{self.max_recovery_attempts} | Goal: {self.goal} | Reason: {reason}"
-            return True
+        if not self.navigation.plan_route(pose):
+            self.abandon_goal(f"replanning_failed: {reason}")
+            return False
 
-        self.abandon_goal(f"replanning_failed: {reason}")
-        return False
+        new_path = controller.path
+
+        # avoid repeatedly attempting the same obstructed route
+        if self.paths_similar(old_path, new_path):
+            print("Recovery generated a similar route.", flush=True)
+
+            if self.recovery_attempts >= self.max_recovery_attempts:
+                self.abandon_goal(f"repeated_route: {reason}")
+                return False
+
+        self.last_event = f"Recovery replan {self.recovery_attempts}/{self.max_recovery_attempts} | Goal: {self.goal} | Reason: {reason}"
+
+        return True
 
     def step(self, pose, map_updated=False):
         """Advance autonomous exploration by one control iteration."""
@@ -156,3 +171,21 @@ class ExplorationCoordinator:
                             excluded.add(cell)
 
         return excluded
+
+    def paths_similar(self, old_path, new_path, tolerance=0.10):
+        """Check whether a new route closely follows the previous route."""
+        if not old_path or not new_path:
+            return False
+
+        # compare the first meter of the remaining routes
+        limit = max(2, math.ceil(1.0 / self.grid.resolution))
+        old_segment = old_path[:limit]
+        new_segment = new_path[:limit]
+
+        for x, y in new_segment:
+            distance = min(math.hypot(x - px, y - py) for px, py in old_segment)
+
+            if distance > tolerance:
+                return False
+
+        return True
