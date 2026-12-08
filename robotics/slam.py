@@ -49,6 +49,12 @@ class SLAM:
         self.grid.update_from_scan(ranges, angle_min, angle_increment, range_min, range_max, self.pose)
         return self.pose
 
+    def update_known_pose(self, ranges, angle_min, angle_increment, range_min, range_max, pose):
+        """Update the map using an externally supplied pose without scan matching."""
+        self.pose = tuple(pose)
+        self.grid.update_from_scan(ranges, angle_min, angle_increment, range_min, range_max, self.pose)
+        return self.pose
+
     def get_pose(self):
         """Return the latest corrected SLAM pose."""
         return self.pose
