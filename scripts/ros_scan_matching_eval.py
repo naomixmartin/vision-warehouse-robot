@@ -1,146 +1,251 @@
+"""Evaluate individual scan-matching corrections against ground truth."""
+
+import csv
+import math
+from collections import deque
+
 import numpy as np
-from scipy.ndimage import distance_transform_edt
-from robotics.lidar import scan_to_points
+import rclpy
+from nav_msgs.msg import Odometry
+from rclpy.qos import qos_profile_sensor_data
+
+from scripts.ros_slam import ROSSLAM
 
 
-class ScanMatcher:
-    """Refine odometry predictions using LiDAR likelihood-field matching."""
+def normalize_angle(angle):
+    return math.atan2(math.sin(angle), math.cos(angle))
 
-    def __init__(self, grid, search_distance=0.1, search_angle=np.deg2rad(4),
-                 position_step=0.05, angle_step=np.deg2rad(2), sigma=0.15,
-                 position_prior=0.1, angle_prior=np.deg2rad(4),
-                 prior_weight=0.02, min_improvement=0.005):
-        self.grid = grid
-        self.search_distance = search_distance
-        self.search_angle = search_angle
-        self.position_step = position_step
-        self.angle_step = angle_step
-        self.sigma = sigma
-        self.position_prior = position_prior
-        self.angle_prior = angle_prior
-        self.prior_weight = prior_weight
-        self.min_improvement = min_improvement
-        self.distance_field = None
 
-        self.reset_diagnostics()
+def relative_pose(pose, initial):
+    """Express a pose relative to its initial coordinate frame."""
+    dx, dy = pose[0] - initial[0], pose[1] - initial[1]
+    c, s = math.cos(initial[2]), math.sin(initial[2])
+    return c * dx + s * dy, -s * dx + c * dy, normalize_angle(pose[2] - initial[2])
 
-    def reset_diagnostics(self, predicted_pose=None):
-        """Reset diagnostics for the next scan."""
-        self.last_predicted_pose = predicted_pose
-        self.last_candidate_pose = predicted_pose
-        self.last_corrected_pose = predicted_pose
 
-        self.last_baseline_score = np.nan
-        self.last_best_score = np.nan
-        self.last_best_objective = np.nan
-        self.last_candidate_score_gain = np.nan
-        self.last_motion_penalty = np.nan
+def pose_error(pose, truth):
+    """Calculate absolute position and heading errors."""
+    position_error = math.hypot(pose[0] - truth[0], pose[1] - truth[1])
+    heading_error = abs(math.degrees(normalize_angle(pose[2] - truth[2])))
+    return position_error, heading_error
 
-        self.last_correction_m = 0.0
-        self.last_correction_deg = 0.0
-        self.last_score_gain = 0.0
-        self.last_accepted = False
-        self.last_status = "not_evaluated"
-        self.last_point_count = 0
 
-    def score_pose(self, points, pose):
-        """Score LiDAR endpoints by their distance to mapped obstacles."""
-        x, y, yaw = pose
-        cos_yaw, sin_yaw = np.cos(yaw), np.sin(yaw)
+class ScanMatchingEvaluator(ROSSLAM):
+    def __init__(self):
+        super().__init__()
 
-        world_x = x + points[:, 0] * cos_yaw - points[:, 1] * sin_yaw
-        world_y = y + points[:, 0] * sin_yaw + points[:, 1] * cos_yaw
+        if self.pose_mode != "custom_slam":
+            raise ValueError("Scan matching evaluation requires custom_slam mode.")
 
-        cols = np.floor(world_x / self.grid.resolution + self.grid.width / 2).astype(int)
-        rows = np.floor(world_y / self.grid.resolution + self.grid.height / 2).astype(int)
-        valid = (rows >= 0) & (rows < self.grid.height) & (cols >= 0) & (cols < self.grid.width)
+        self.truth_history = deque(maxlen=3000)
+        self.pending_evaluations = deque()
+        self.initial_truth = None
+        self.truth_tolerance = 0.1
+        self.records = []
+        self.skipped = 0
 
-        scores = np.zeros(len(points), dtype=float)
-        distances = self.distance_field[rows[valid], cols[valid]]
-        scores[valid] = np.exp(-0.5 * (distances / self.sigma) ** 2)
+        self.csv_path = self.save_dir / "scan_matching_eval.csv"
+        self.file = open(self.csv_path, "w", newline="")
 
-        return float(np.mean(scores))
+        self.fields = [
+            "sim_time", "scan", "status", "accepted", "point_count",
+            "baseline_score", "best_score", "score_gain", "motion_penalty",
+            "best_objective", "correction_m", "correction_deg",
+            "truth_x", "truth_y", "truth_yaw",
+            "predicted_x", "predicted_y", "predicted_yaw",
+            "candidate_x", "candidate_y", "candidate_yaw",
+            "corrected_x", "corrected_y", "corrected_yaw",
+            "position_before_m", "position_after_m",
+            "heading_before_deg", "heading_after_deg",
+            "position_improvement_m", "heading_improvement_deg"
+        ]
 
-    def motion_penalty(self, dx, dy, da):
-        """Penalize departures from the odometry-predicted pose."""
-        position_error = (dx ** 2 + dy ** 2) / self.position_prior ** 2
-        angle_error = (da / self.angle_prior) ** 2
-        return 0.5 * self.prior_weight * (position_error + angle_error)
+        self.writer = csv.DictWriter(self.file, fieldnames=self.fields)
+        self.writer.writeheader()
 
-    def match(self, ranges, angle_min, angle_increment, range_min, range_max, predicted_pose):
-        """Find a LiDAR alignment without accepting unreliable large corrections."""
-        self.reset_diagnostics(predicted_pose)
+        self.create_subscription(Odometry, "/sim_ground_truth_pose", self.truth_callback, qos_profile_sensor_data)
 
-        ranges = np.asarray(ranges, dtype=float)
-        valid = np.isfinite(ranges) & (ranges >= range_min) & (ranges < range_max)
-        occupied = self.grid.grid == 1
+        self.get_logger().info("Scan matching evaluation started.")
 
-        # avoid matching when there is insufficient map or scan information
-        if np.count_nonzero(valid) < 20 or np.count_nonzero(occupied) < 20:
-            self.last_status = "insufficient_information"
-            return predicted_pose
+    def truth_callback(self, msg):
+        """Store timestamped ground-truth poses."""
+        timestamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
 
-        self.distance_field = distance_transform_edt(~occupied) * self.grid.resolution
+        if timestamp <= 0:
+            return
 
-        filtered_ranges = np.where(valid, ranges, np.nan)
-        points = scan_to_points(filtered_ranges, angle_min, angle_increment, range_min, range_max)
-        points = points[::3]
+        p, q = msg.pose.pose.position, msg.pose.pose.orientation
+        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y ** 2 + q.z ** 2))
 
-        self.last_point_count = len(points)
+        self.truth_history.append((timestamp, (p.x, p.y, yaw)))
+        self.evaluate_pending()
 
-        if len(points) < 10:
-            self.last_status = "insufficient_points"
-            return predicted_pose
+    def truth_at_time(self, timestamp):
+        """Interpolate ground truth at the scan timestamp."""
+        history = list(self.truth_history)
 
-        x, y, yaw = predicted_pose
-        baseline_score = self.score_pose(points, predicted_pose)
-        best_pose = predicted_pose
-        best_score = baseline_score
-        best_objective = baseline_score
-        best_penalty = 0.0
+        for i in range(1, len(history)):
+            t0, p0 = history[i - 1]
+            t1, p1 = history[i]
 
-        dx_values = np.arange(-self.search_distance, self.search_distance + self.position_step / 2, self.position_step)
-        dy_values = dx_values
-        angle_values = np.arange(-self.search_angle, self.search_angle + self.angle_step / 2, self.angle_step)
+            if t0 <= timestamp <= t1 and t1 > t0:
+                if max(timestamp - t0, t1 - timestamp) > self.truth_tolerance:
+                    return None
 
-        for dx in dx_values:
-            for dy in dy_values:
-                for da in angle_values:
-                    candidate = (x + dx, y + dy, yaw + da)
-                    score = self.score_pose(points, candidate)
-                    penalty = self.motion_penalty(dx, dy, da)
-                    objective = score - penalty
+                alpha = (timestamp - t0) / (t1 - t0)
 
-                    if objective > best_objective:
-                        best_objective = objective
-                        best_score = score
-                        best_pose = candidate
-                        best_penalty = penalty
+                x = p0[0] + alpha * (p1[0] - p0[0])
+                y = p0[1] + alpha * (p1[1] - p0[1])
+                yaw = normalize_angle(p0[2] + alpha * normalize_angle(p1[2] - p0[2]))
 
-        score_gain = best_score - baseline_score
+                return x, y, yaw
 
-        # record the best candidate regardless of whether it is accepted
-        self.last_candidate_pose = best_pose
-        self.last_baseline_score = baseline_score
-        self.last_best_score = best_score
-        self.last_best_objective = best_objective
-        self.last_candidate_score_gain = score_gain
-        self.last_motion_penalty = best_penalty
+        return None
 
-        # reject corrections with insufficient lidar evidence
-        if score_gain < self.min_improvement:
-            self.last_status = "rejected"
-            return predicted_pose
+    def process_scan(self, msg):
+        """Run existing SLAM and collect scan-matching diagnostics."""
+        previous_count = self.scan_count
 
-        dx = best_pose[0] - x
-        dy = best_pose[1] - y
-        da = (best_pose[2] - yaw + np.pi) % (2 * np.pi) - np.pi
+        super().process_scan(msg)
 
-        self.last_correction_m = float(np.hypot(dx, dy))
-        self.last_correction_deg = float(np.degrees(da))
-        self.last_score_gain = float(score_gain)
-        self.last_accepted = True
-        self.last_corrected_pose = best_pose
-        self.last_status = "accepted"
+        # ignore scans skipped by the existing slam node
+        if self.scan_count == previous_count:
+            return
 
-        return best_pose
+        matcher = self.slam.matcher
+
+        record = {
+            "sim_time": self.last_scan_time,
+            "scan": self.scan_count,
+            "status": matcher.last_status,
+            "accepted": matcher.last_accepted,
+            "point_count": matcher.last_point_count,
+            "baseline_score": matcher.last_baseline_score,
+            "best_score": matcher.last_best_score,
+            "score_gain": matcher.last_candidate_score_gain,
+            "motion_penalty": matcher.last_motion_penalty,
+            "best_objective": matcher.last_best_objective,
+            "correction_m": matcher.last_correction_m,
+            "correction_deg": matcher.last_correction_deg
+        }
+
+        self.pending_evaluations.append((
+            record,
+            tuple(matcher.last_predicted_pose),
+            tuple(matcher.last_candidate_pose),
+            tuple(matcher.last_corrected_pose)
+        ))
+
+        self.evaluate_pending()
+
+    def evaluate_pending(self):
+        """Compare predictions and corrections with synchronized ground truth."""
+        while self.pending_evaluations and self.truth_history:
+            record, predicted, candidate, corrected = self.pending_evaluations[0]
+            timestamp = record["sim_time"]
+
+            # wait until ground truth brackets the scan timestamp
+            if self.truth_history[-1][0] < timestamp:
+                return
+
+            self.pending_evaluations.popleft()
+            truth = self.truth_at_time(timestamp)
+
+            if truth is None:
+                self.skipped += 1
+                continue
+
+            # slam starts at the origin, so align ground truth to that frame
+            if self.initial_truth is None:
+                if record["scan"] != 1:
+                    self.get_logger().error("First scan lacks synchronized ground truth. Restart the experiment.")
+                    self.skipped += 1
+                    continue
+
+                self.initial_truth = truth
+
+            truth = relative_pose(truth, self.initial_truth)
+
+            pos_before, heading_before = pose_error(predicted, truth)
+            pos_after, heading_after = pose_error(corrected, truth)
+
+            for prefix, pose in [("truth", truth), ("predicted", predicted), ("candidate", candidate), ("corrected", corrected)]:
+                record[f"{prefix}_x"] = pose[0]
+                record[f"{prefix}_y"] = pose[1]
+                record[f"{prefix}_yaw"] = pose[2]
+
+            record.update({
+                "position_before_m": pos_before,
+                "position_after_m": pos_after,
+                "heading_before_deg": heading_before,
+                "heading_after_deg": heading_after,
+                "position_improvement_m": pos_before - pos_after,
+                "heading_improvement_deg": heading_before - heading_after
+            })
+
+            self.records.append(record)
+            self.writer.writerow(record)
+            self.file.flush()
+
+            if record["accepted"]:
+                self.get_logger().info(
+                    f"Correction {record['scan']} | "
+                    f"Score gain: {record['score_gain']:.4f} | "
+                    f"Position: {pos_before:.3f} -> {pos_after:.3f} m | "
+                    f"Heading: {heading_before:.2f} -> {heading_after:.2f} deg"
+                )
+
+    def save_summary(self):
+        """Summarize whether accepted corrections improve localization."""
+        accepted = [r for r in self.records if r["accepted"]]
+
+        self.get_logger().info(f"Evaluated scans: {len(self.records)}")
+        self.get_logger().info(f"Skipped evaluations: {self.skipped + len(self.pending_evaluations)}")
+        self.get_logger().info(f"Accepted corrections: {len(accepted)}")
+
+        if not accepted:
+            return
+
+        for metric, unit, tolerance in [
+            ("position", "m", 0.001),
+            ("heading", "deg", 0.1)
+        ]:
+            improvements = np.array([r[f"{metric}_improvement_{unit}"] for r in accepted])
+
+            improved = np.count_nonzero(improvements > tolerance)
+            worsened = np.count_nonzero(improvements < -tolerance)
+            unchanged = len(improvements) - improved - worsened
+
+            self.get_logger().info(
+                f"{metric.capitalize()} | "
+                f"Improved: {improved} ({100 * improved / len(accepted):.1f}%) | "
+                f"Worsened: {worsened} ({100 * worsened / len(accepted):.1f}%) | "
+                f"Unchanged: {unchanged} | "
+                f"Mean improvement: {np.mean(improvements):.4f} {unit}"
+            )
+
+        self.get_logger().info(f"Diagnostics saved to {self.csv_path}")
+
+
+def main():
+    rclpy.init()
+    node = ScanMatchingEvaluator()
+
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            node.save_summary()
+            node.main_cleanup()
+        finally:
+            node.file.close()
+            node.destroy_node()
+
+            if rclpy.ok():
+                rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()

@@ -22,11 +22,26 @@ class ScanMatcher:
         self.min_improvement = min_improvement
         self.distance_field = None
 
-        # diagnostics for the most recent scan
+        self.reset_diagnostics()
+
+    def reset_diagnostics(self, predicted_pose=None):
+        """Reset diagnostics for the next scan."""
+        self.last_predicted_pose = predicted_pose
+        self.last_candidate_pose = predicted_pose
+        self.last_corrected_pose = predicted_pose
+
+        self.last_baseline_score = np.nan
+        self.last_best_score = np.nan
+        self.last_best_objective = np.nan
+        self.last_candidate_score_gain = np.nan
+        self.last_motion_penalty = np.nan
+
         self.last_correction_m = 0.0
         self.last_correction_deg = 0.0
         self.last_score_gain = 0.0
         self.last_accepted = False
+        self.last_status = "not_evaluated"
+        self.last_point_count = 0
 
     def score_pose(self, points, pose):
         """Score LiDAR endpoints by their distance to mapped obstacles."""
@@ -54,10 +69,7 @@ class ScanMatcher:
 
     def match(self, ranges, angle_min, angle_increment, range_min, range_max, predicted_pose):
         """Find a LiDAR alignment without accepting unreliable large corrections."""
-        self.last_correction_m = 0.0
-        self.last_correction_deg = 0.0
-        self.last_score_gain = 0.0
-        self.last_accepted = False
+        self.reset_diagnostics(predicted_pose)
 
         ranges = np.asarray(ranges, dtype=float)
         valid = np.isfinite(ranges) & (ranges >= range_min) & (ranges < range_max)
@@ -65,6 +77,7 @@ class ScanMatcher:
 
         # avoid matching when there is insufficient map or scan information
         if np.count_nonzero(valid) < 20 or np.count_nonzero(occupied) < 20:
+            self.last_status = "insufficient_information"
             return predicted_pose
 
         self.distance_field = distance_transform_edt(~occupied) * self.grid.resolution
@@ -73,7 +86,10 @@ class ScanMatcher:
         points = scan_to_points(filtered_ranges, angle_min, angle_increment, range_min, range_max)
         points = points[::3]
 
+        self.last_point_count = len(points)
+
         if len(points) < 10:
+            self.last_status = "insufficient_points"
             return predicted_pose
 
         x, y, yaw = predicted_pose
@@ -81,6 +97,7 @@ class ScanMatcher:
         best_pose = predicted_pose
         best_score = baseline_score
         best_objective = baseline_score
+        best_penalty = 0.0
 
         dx_values = np.arange(-self.search_distance, self.search_distance + self.position_step / 2, self.position_step)
         dy_values = dx_values
@@ -91,17 +108,28 @@ class ScanMatcher:
                 for da in angle_values:
                     candidate = (x + dx, y + dy, yaw + da)
                     score = self.score_pose(points, candidate)
-                    objective = score - self.motion_penalty(dx, dy, da)
+                    penalty = self.motion_penalty(dx, dy, da)
+                    objective = score - penalty
 
                     if objective > best_objective:
                         best_objective = objective
                         best_score = score
                         best_pose = candidate
+                        best_penalty = penalty
 
         score_gain = best_score - baseline_score
 
+        # record the best candidate regardless of whether it is accepted
+        self.last_candidate_pose = best_pose
+        self.last_baseline_score = baseline_score
+        self.last_best_score = best_score
+        self.last_best_objective = best_objective
+        self.last_candidate_score_gain = score_gain
+        self.last_motion_penalty = best_penalty
+
         # reject corrections with insufficient lidar evidence
         if score_gain < self.min_improvement:
+            self.last_status = "rejected"
             return predicted_pose
 
         dx = best_pose[0] - x
@@ -112,5 +140,7 @@ class ScanMatcher:
         self.last_correction_deg = float(np.degrees(da))
         self.last_score_gain = float(score_gain)
         self.last_accepted = True
+        self.last_corrected_pose = best_pose
+        self.last_status = "accepted"
 
         return best_pose
