@@ -20,7 +20,7 @@ class ROSExplorer(Node):
 
     def __init__(self):
         super().__init__("ros_explorer")
-        self.set_parameters([rclpy.parameter.Parameter("use_sim_time", rclpy.Parameter.Type.BOOL, True)])
+        self.set_parameters([rclpy.parameter.Parameter("use_sim_time", rclpy.parameter.Type.BOOL, True)])
 
         self.grid = None
         self.exploration = None
@@ -32,9 +32,22 @@ class ROSExplorer(Node):
         self.finished = False
         self.previous_status = None
         self.previous_goal = None
-        self.min_clearance = 0.65
-        self.obstacle_paused = False
 
+        # obstacle protection
+        self.min_clearance = 0.65
+        self.obstacle_timeout = 5.0
+        self.obstacle_paused = False
+        self.obstacle_start = None
+
+        # progress monitoring
+        self.stuck_timeout = 10.0
+        self.min_position_progress = 0.05
+        self.min_heading_progress = math.radians(10)
+        self.progress_pose = None
+        self.progress_time = None
+        self.progress_goal = None
+
+        # startup configuration
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 
         self.cmd_pub = self.create_publisher(TwistStamped, "/cmd_vel", 10)
@@ -107,6 +120,67 @@ class ROSExplorer(Node):
         msg.twist.angular.z = float(omega)
         self.cmd_pub.publish(msg)
 
+    def reset_progress(self):
+        """Reset obstacle and motion progress monitoring."""
+        self.progress_pose = None
+        self.progress_time = None
+        self.progress_goal = None
+        self.obstacle_start = None
+        self.obstacle_paused = False
+
+    def report_events(self):
+        """Report exploration events and state changes."""
+        if self.exploration.last_event is not None:
+            self.get_logger().info(self.exploration.last_event)
+            self.exploration.last_event = None
+
+        if self.exploration.status != self.previous_status or self.exploration.goal != self.previous_goal:
+            self.get_logger().info(f"Exploration: {self.exploration.status} | Goal: {self.exploration.goal}")
+            self.previous_status = self.exploration.status
+            self.previous_goal = self.exploration.goal
+
+    def recover(self, reason):
+        """Stop movement and request navigation recovery."""
+        self.publish_velocity(0.0, 0.0)
+        self.get_logger().warning(f"Recovery triggered: {reason}")
+
+        self.exploration.recover(self.pose, reason)
+        self.reset_progress()
+        self.report_events()
+
+    def check_progress(self, now):
+        """Detect insufficient positional or rotational progress."""
+        goal = self.exploration.goal
+
+        if self.progress_pose is None or self.progress_goal != goal:
+            self.progress_pose = self.pose
+            self.progress_time = now
+            self.progress_goal = goal
+            return True
+
+        dx = self.pose[0] - self.progress_pose[0]
+        dy = self.pose[1] - self.progress_pose[1]
+        distance = math.hypot(dx, dy)
+
+        dyaw = self.pose[2] - self.progress_pose[2]
+        heading_change = abs(math.atan2(math.sin(dyaw), math.cos(dyaw)))
+
+        # recognize both translation and intentional rotation as progress
+        if distance >= self.min_position_progress or heading_change >= self.min_heading_progress:
+            self.progress_pose = self.pose
+            self.progress_time = now
+            return True
+
+        elapsed = (now - self.progress_time).nanoseconds / 1e9
+
+        if elapsed >= self.stuck_timeout:
+            print(f"Stuck: moved {distance:.3f} m and rotated {math.degrees(heading_change):.2f} degrees over {elapsed:.1f} s",
+                flush=True)
+            self.recover("insufficient_motion")
+            return False
+
+        return True
+
     def stop(self, reason):
         """Stop the robot and report the final exploration status."""
         if self.finished:
@@ -115,6 +189,9 @@ class ROSExplorer(Node):
         self.publish_velocity(0.0, 0.0)
         self.finished = True
         self.get_logger().info(f"Exploration stopped: {reason}")
+
+        if self.exploration is not None:
+            self.get_logger().info(f"Goals reached: {len(self.exploration.visited_goals)} | Failed goals remaining: {len(self.exploration.failed_goals)} | Recoveries: {self.exploration.total_recoveries} | Retry rounds: {self.exploration.retry_rounds}")
 
     def control_loop(self):
         """Update exploration decisions and robot movement."""
@@ -130,6 +207,12 @@ class ROSExplorer(Node):
         # stop moving if sensor data becomes stale
         if self.last_pose_time is None or (now - self.last_pose_time).nanoseconds > 2e9 or (now - self.last_scan_time).nanoseconds > 2e9:
             self.publish_velocity(0.0, 0.0)
+            self.reset_progress()
+            return
+
+        if self.front_clearance is None:
+            self.publish_velocity(0.0, 0.0)
+            self.reset_progress()
             return
 
         updated = self.map_updated
@@ -137,33 +220,47 @@ class ROSExplorer(Node):
 
         # select frontier goals and follow them using a* and rpp
         v, omega = self.exploration.step(self.pose, map_updated=updated)
+        self.report_events()
 
-        if self.exploration.last_event is not None:
-            self.get_logger().info(self.exploration.last_event)
-            self.exploration.last_event = None
-
-        if self.exploration.status != self.previous_status or self.exploration.goal != self.previous_goal:
-            self.get_logger().info(f"Exploration: {self.exploration.status} | Goal: {self.exploration.goal}")
-            self.previous_status = self.exploration.status
-            self.previous_goal = self.exploration.goal
-
-        # stop only when exploration completes, stalls, or a safety condition triggers
         if self.exploration.status in ("complete", "stalled"):
             self.stop(self.exploration.status)
             return
 
-        # prevent forward movement near obstacles while allowing safe rotation
-        if self.front_clearance is None or self.front_clearance < self.min_clearance:
-            if not self.obstacle_paused:
-                self.get_logger().warning(f"Obstacle detected: {self.front_clearance} m | Blocking forward movement")
-                self.obstacle_paused = True
-
-            self.publish_velocity(0.0, omega if self.front_clearance is not None else 0.0)
+        if self.exploration.status != "exploring":
+            self.publish_velocity(0.0, 0.0)
+            self.reset_progress()
             return
 
-        if self.obstacle_paused:
-            self.get_logger().info("Forward path clear. Resuming navigation.")
+        # reset monitoring when a new frontier is selected
+        if self.progress_goal != self.exploration.goal:
+            self.reset_progress()
+
+        # block unsafe forward motion while allowing controller-approved rotation
+        if v > 0.0 and self.front_clearance < self.min_clearance:
+            if self.obstacle_start is None:
+                self.obstacle_start = now
+                self.obstacle_paused = True
+                self.get_logger().warning(f"Obstacle detected: {self.front_clearance:.3f} m | Blocking forward movement")
+
+            elapsed = (now - self.obstacle_start).nanoseconds / 1e9
+
+            if elapsed >= self.obstacle_timeout:
+                self.recover("prolonged_obstacle_blockage")
+                return
+
+            v = 0.0
+
+        else:
+            if self.obstacle_paused:
+                self.get_logger().info("Forward movement no longer blocked.")
+
             self.obstacle_paused = False
+            self.obstacle_start = None
+
+        # recover if the robot fails to translate or rotate
+        if not self.check_progress(now):
+            return
+
         self.publish_velocity(v, omega)
 
 

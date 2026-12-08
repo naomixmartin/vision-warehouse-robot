@@ -76,9 +76,13 @@ class NavigationCoordinator:
 
         if self.route_blocked(pose):
             self.replans += 1
+            print(f"Path blocked. Replanning to {self.goal}...", flush=True)
 
             if not self.plan_route(pose):
+                print(f"Replanning failed: {self.status}", flush=True)
                 return 0.0, 0.0
+
+            print("Replanning successful.", flush=True)
 
         v, omega = self.controller.compute_command(pose, self.planner.is_collision, self.planner.clearance_at)
 
