@@ -34,7 +34,9 @@ class ROSExplorer(Node):
         self.previous_goal = None
 
         # obstacle protection
-        self.min_clearance = 0.65
+        self.min_clearance = None
+        self.lidar_offset = 0.004
+        self.stopping_buffer = 0.03
         self.obstacle_timeout = 5.0
         self.obstacle_paused = False
         self.obstacle_start = None
@@ -65,6 +67,9 @@ class ROSExplorer(Node):
         if self.grid is None:
             self.grid = OccupancyGrid(msg.info.width, msg.info.height, msg.info.resolution)
             planner = PathPlanner(self.grid)
+            # derive the lidar stopping distance from the inflated robot footprint
+            self.min_clearance = planner.clearance + self.lidar_offset + self.stopping_buffer
+            print(f"Planner clearance: {planner.clearance:.3f} m | LiDAR stopping distance: {self.min_clearance:.3f} m", flush=True)
             controller = RegulatedPurePursuit(lookahead_distance=0.25, max_speed=0.10, goal_tolerance=0.08)
             navigation = NavigationCoordinator(self.grid, planner, controller)
             self.exploration = ExplorationCoordinator(self.grid, navigation)
