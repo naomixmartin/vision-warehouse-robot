@@ -1,324 +1,183 @@
+import argparse
 import csv
 import json
 import math
 import time
 import uuid
-
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 import rclpy
-
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
-
-from robotics.object_scenario import ObjectScenario, LinearTrajectory
+from robotics.object_scenario import ObjectScenario, load_scenario, write_json
 
 
 class ObjectMotionTest(Node):
-    """Record sensor data during simulator-controlled object motion."""
+    """Record a synchronized configurable multi-object experiment."""
 
-    def __init__(self):
-        super().__init__("object_motion_test")
-        self.set_parameters([Parameter("use_sim_time", Parameter.Type.BOOL, True)])
-
+    def __init__(self, config):
+        super().__init__('object_motion_test')
+        self.set_parameters([Parameter('use_sim_time', Parameter.Type.BOOL, True)])
+        self.config = config
         self.scenario = ObjectScenario()
-        self.object_name = f"tracking_box_{uuid.uuid4().hex[:8]}"
-        self.box_size = (0.3, 0.3, 0.5)
-
-        self.trajectory = LinearTrajectory(start=(1.5, 0.0, 0.25), end=(3.0, 0.0, 0.25), speed=0.3)
-
-        self.duration = 20.0
-        self.background_duration = 2.0
-        self.settle_duration = 1.0
-        self.final_record_duration = 0.5
-
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        root = Path(__file__).resolve().parents[1]
-        self.output_dir = root / "data" / "processed" / "object_motion_test" / timestamp
+        self.pool = ThreadPoolExecutor(max_workers=1)
+        self.future = None
+        self.run_id = uuid.uuid4().hex[:8]
+        self.output_dir = Path(__file__).resolve().parents[1] / 'data/processed/object_motion_test' / datetime.now().strftime('%Y%m%d_%H%M%S')
         self.output_dir.mkdir(parents=True, exist_ok=False)
-
-        self.spawn_requested = False
-        self.spawned = False
-        self.finished = False
-
+        self.objects_dir = self.output_dir / 'objects'
+        self.objects_dir.mkdir()
+        self.names = {o['id']: f'tracking_{self.run_id}_{o["id"]}' for o in config['objects']}
+        self.attempted = []
         self.background_start = None
-        self.spawn_time = None
-        self.start_time = None
-        self.end_time = None
-
-        self.latest_scan = None
-        self.latest_scan_time = None
-        self.last_log_time = -1.0
-        self.command_count = 0
-
-        self.scan_ranges = []
-        self.scan_times = []
-        self.robot_poses = []
-        self.odometry = []
+        self.motion_start = None
+        self.motion_end = None
+        self.spawn_times = {}
+        self.finished = False
         self.scan_params = None
-
-        self.scan_sub = self.create_subscription(LaserScan, "/scan", self.scan_callback, qos_profile_sensor_data)
-        self.pose_sub = self.create_subscription(Odometry, "/sim_ground_truth_pose", self.pose_callback, qos_profile_sensor_data)
-        self.odom_sub = self.create_subscription(Odometry, "/odom", self.odom_callback, qos_profile_sensor_data)
-        self.timer = self.create_timer(0.1, self.update)
-
-        self.get_logger().info("Waiting for simulation clock and LiDAR...")
-        self.get_logger().info(f"Output directory: {self.output_dir}")
+        self.ranges, self.timestamps, self.poses, self.odometry = [], [], [], []
+        self.frames = {}
+        self.create_subscription(LaserScan, '/scan', self.scan_callback, qos_profile_sensor_data)
+        self.create_subscription(Odometry, '/sim_ground_truth_pose', lambda msg: self.pose_callback(msg, self.poses, 'ground_truth'), qos_profile_sensor_data)
+        self.create_subscription(Odometry, '/odom', lambda msg: self.pose_callback(msg, self.odometry, 'odometry'), qos_profile_sensor_data)
+        self.get_logger().info(f'Output directory: {self.output_dir}')
 
     def now(self):
-        """Return current simulation time in seconds."""
         return self.get_clock().now().nanoseconds * 1e-9
 
-    def stamp_time(self, stamp):
-        """Convert a ROS timestamp into seconds."""
-        return stamp.sec + stamp.nanosec * 1e-9
+    def stamp(self, header):
+        return header.stamp.sec + header.stamp.nanosec * 1e-9
 
     def scan_callback(self, msg):
-        """Record complete timestamped LiDAR scans."""
-        self.latest_scan = msg
-        self.latest_scan_time = self.stamp_time(msg.header.stamp)
-
         if self.scan_params is None:
-            self.scan_params = {
-                "angle_min": msg.angle_min,
-                "angle_max": msg.angle_max,
-                "angle_increment": msg.angle_increment,
-                "range_min": msg.range_min,
-                "range_max": msg.range_max,
-                "frame_id": msg.header.frame_id
-            }
+            self.scan_params = {key: getattr(msg, key) for key in ('angle_min', 'angle_max', 'angle_increment', 'range_min', 'range_max', 'time_increment', 'scan_time')}
+            self.scan_params['frame_id'] = msg.header.frame_id
+        self.ranges.append(np.asarray(msg.ranges, dtype=np.float32))
+        self.timestamps.append(self.stamp(msg.header))
 
-        self.scan_ranges.append(np.asarray(msg.ranges, dtype=np.float32))
-        self.scan_times.append(self.latest_scan_time)
+    def pose_callback(self, msg, rows, key):
+        p, q = msg.pose.pose.position, msg.pose.pose.orientation
+        rows.append([self.stamp(msg.header), p.x, p.y, p.z, q.x, q.y, q.z, q.w])
+        self.frames[key] = {'frame_id': msg.header.frame_id, 'child_frame_id': msg.child_frame_id}
 
-    def pose_row(self, msg):
-        """Convert an odometry message into a timestamped pose."""
-        position = msg.pose.pose.position
-        orientation = msg.pose.pose.orientation
-
-        return [self.stamp_time(msg.header.stamp), position.x, position.y, position.z, orientation.x, orientation.y, orientation.z, orientation.w]
-
-    def pose_callback(self, msg):
-        """Record simulator ground truth robot poses."""
-        self.robot_poses.append(self.pose_row(msg))
-
-    def odom_callback(self, msg):
-        """Record estimated robot poses from wheel odometry."""
-        self.odometry.append(self.pose_row(msg))
-
-    def measure_forward_range(self):
-        """Measure the closest valid return in the forward direction."""
-        if self.latest_scan is None:
-            return float("nan")
-
-        scan = self.latest_scan
-        ranges = np.asarray(scan.ranges)
-        angles = scan.angle_min + np.arange(len(ranges)) * scan.angle_increment
-
-        # the lidar is rotated 90 degrees relative to the robot
-        forward = np.abs(angles + math.pi / 2) <= math.radians(3.0)
-        valid = np.isfinite(ranges) & (ranges >= scan.range_min) & (ranges <= scan.range_max) & forward
-
-        return float(np.min(ranges[valid])) if np.any(valid) else float("nan")
-
-    def read_status(self):
-        """Read the simulator-side trajectory status."""
-        path = self.output_dir / "trajectory_status.json"
-
-        if not path.exists():
-            return None
-
-        return json.loads(path.read_text())
+    def spawn_all(self):
+        for obj in self.config['objects']:
+            directory = self.objects_dir / obj['id']
+            directory.mkdir()
+            path = directory / 'config.json'
+            write_json(path, {'object': obj, 'duration': self.config['duration'], 'ground_truth_rate': self.config['ground_truth_rate']})
+            name = self.names[obj['id']]
+            self.attempted.append(name)
+            self.scenario.spawn_box(name, obj['start'], obj['size'], obj['color'], plugin_config=path)
 
     def update(self):
-        """Manage background recording, spawning, and experiment completion."""
-        if self.finished:
-            return
-
         now = self.now()
-
-        if now <= 0 or self.latest_scan is None:
+        if now <= 0 or not self.timestamps or not self.poses or not self.odometry:
             return
-
         if self.background_start is None:
             self.background_start = now
-            self.get_logger().info("Recording static background.")
+            self.get_logger().info('Recording background')
+        if self.future is None and now >= self.background_start + self.config['background_duration']:
+            self.future = self.pool.submit(self.spawn_all)
+            self.get_logger().info('Spawning configured objects')
+        if self.future is None or not self.future.done():
             return
-
-        if not self.spawned:
-            if now - self.background_start < self.background_duration:
+        self.future.result()
+        if self.motion_start is None:
+            ready = [self.objects_dir / name / 'ready.json' for name in self.names]
+            if not all(p.exists() for p in ready):
                 return
-
-            self.spawn_requested = True
-            self.scenario.spawn_box(name=self.object_name, position=self.trajectory.start, size=self.box_size, trajectory=self.trajectory, duration=self.duration, settle_duration=self.settle_duration, output_dir=self.output_dir)
-
-            self.spawned = True
-            self.get_logger().info(f"Spawned {self.object_name} with trajectory plugin")
-            return
-
-        status = self.read_status()
-
-        if status is None:
-            return
-
-        self.spawn_time = status["spawn_time"]
-        self.command_count = status["command_count"]
-
-        if self.start_time is None:
-            self.start_time = status["motion_start"]
-            self.get_logger().info(f"Plugin initialized | motion start={self.start_time:.3f}s")
-
-        elapsed = now - self.start_time
-
-        if elapsed >= 0 and elapsed - self.last_log_time >= 1.0:
-            self.get_logger().info(f"t={elapsed:.2f}s | LiDAR range={self.measure_forward_range():.3f}m")
-            self.last_log_time = elapsed
-
-        if status["completed"]:
-            self.end_time = status["motion_end"]
-
-            if now >= self.end_time + self.final_record_duration and self.latest_scan_time >= self.end_time:
+            self.spawn_times = {name: json.loads(p.read_text())['spawn_time'] for name, p in zip(self.names, ready)}
+            # allow plugins to observe the shared start before motion begins
+            self.motion_start = now + max(1.0, self.config['settle_duration'])
+            write_json(self.objects_dir / 'start.json', {'motion_start': self.motion_start})
+            self.get_logger().info(f'All objects ready; motion starts at {self.motion_start:.3f}s')
+        done = [self.objects_dir / name / 'done.json' for name in self.names]
+        if all(p.exists() for p in done):
+            self.motion_end = max(json.loads(p.read_text())['motion_end'] for p in done)
+            if now >= self.motion_end + 0.5 and max(self.timestamps) >= self.motion_end:
                 self.finished = True
-                self.timer.cancel()
-                self.get_logger().info(f"Experiment complete | duration={self.end_time - self.start_time:.2f}s | commands recorded={self.command_count}")
+                self.get_logger().info('Experiment complete')
+        elif now > self.motion_start + self.config['duration'] + 5:
+            raise RuntimeError('One or more trajectory plugins failed to complete')
 
-    def scan_phases(self):
-        """Classify scans using simulator-side experiment timestamps."""
-        phases = []
-
-        for timestamp in self.scan_times:
-            if self.spawn_time is None or timestamp < self.spawn_time:
-                phases.append("background")
-            elif self.start_time is None or timestamp < self.start_time:
-                phases.append("settling")
-            elif self.end_time is None or timestamp <= self.end_time:
-                phases.append("motion")
-            else:
-                phases.append("finished")
-
-        return np.asarray(phases)
-
-    def save_poses(self, filename, rows):
-        """Save timestamped robot pose measurements."""
-        with open(self.output_dir / filename, "w", newline="") as file:
+    def save_csv(self, path, fields, rows):
+        with open(path, 'w', newline='') as file:
             writer = csv.writer(file)
-            writer.writerow(["timestamp", "x", "y", "z", "qx", "qy", "qz", "qw"])
+            writer.writerow(fields)
             writer.writerows(rows)
 
-    def save_data(self):
-        """Save recorded sensor data and experiment metadata."""
-        status = self.read_status()
+    def consolidate(self, source, destination, fields):
+        rows = []
+        for name in self.names:
+            path = self.objects_dir / name / source
+            if path.exists():
+                with path.open() as file:
+                    rows.extend(row for row in csv.DictReader(file) if all(row.get(k) is not None for k in fields))
+        rows.sort(key=lambda row: (float(row['timestamp']), row['object_id']))
+        self.save_csv(self.output_dir / destination, fields, ([row[k] for k in fields] for row in rows))
 
-        if status is not None:
-            self.spawn_time = status["spawn_time"]
-            self.start_time = status["motion_start"]
-            self.end_time = status["motion_end"]
-            self.command_count = status["command_count"]
-
-        if not self.scan_ranges:
-            self.get_logger().warning("No LiDAR scans recorded.")
-            return
-
-        np.savez_compressed(self.output_dir / "lidar_scans.npz", ranges=np.stack(self.scan_ranges), timestamps=np.asarray(self.scan_times), phases=self.scan_phases(), angle_min=self.scan_params["angle_min"], angle_max=self.scan_params["angle_max"], angle_increment=self.scan_params["angle_increment"], range_min=self.scan_params["range_min"], range_max=self.scan_params["range_max"])
-
-        commands_path = self.output_dir / "object_commands.csv"
-
-        if not commands_path.exists():
-            with open(commands_path, "w", newline="") as file:
-                csv.writer(file).writerow(["request_time", "response_time", "x", "y", "z"])
-
-        self.save_poses("robot_pose.csv", self.robot_poses)
-        self.save_poses("odometry.csv", self.odometry)
-
-        metadata = {
-            "object_name": self.object_name,
-            "box_size": self.box_size,
-            "trajectory_start": self.trajectory.start,
-            "trajectory_end": self.trajectory.end,
-            "speed": self.trajectory.speed,
-            "duration": self.duration,
-            "motion_controller": "gazebo_python_plugin",
-            "command_record_rate": 50.0,
-            "background_start": self.background_start,
-            "spawn_time": self.spawn_time,
-            "motion_start": self.start_time,
-            "motion_end": self.end_time,
-            "completed": self.finished,
-            "scan_count": len(self.scan_ranges),
-            "command_count": self.command_count,
-            "scan_params": self.scan_params,
-            "lidar_translation": [0.004, 0.0, 0.139],
-            "lidar_yaw": math.pi / 2
-        }
-
-        with open(self.output_dir / "metadata.json", "w") as file:
-            json.dump(metadata, file, indent=4)
-
-        self.get_logger().info(f"Saved {len(self.scan_ranges)} LiDAR scans to {self.output_dir}")
+    def save(self):
+        if self.ranges:
+            first_spawn = min(self.spawn_times.values(), default=float('inf'))
+            if not self.spawn_times and self.future is not None:
+                first_spawn = self.background_start + self.config['background_duration']
+            phases = ['background' if t < first_spawn else 'settling' if self.motion_start is None or t < self.motion_start else 'finished' if self.motion_end is not None and t > self.motion_end else 'motion' for t in self.timestamps]
+            np.savez_compressed(self.output_dir / 'lidar_scans.npz', ranges=np.stack(self.ranges), timestamps=self.timestamps, phases=phases, **self.scan_params)
+        fields = ['timestamp', 'x', 'y', 'z', 'qx', 'qy', 'qz', 'qw']
+        self.save_csv(self.output_dir / 'robot_pose.csv', fields, self.poses)
+        self.save_csv(self.output_dir / 'odometry.csv', fields, self.odometry)
+        self.consolidate('commands.csv', 'object_commands.csv', ['timestamp', 'object_id', 'x', 'y', 'z'])
+        self.consolidate('ground_truth.csv', 'object_ground_truth.csv', ['timestamp', 'object_id', 'x', 'y', 'z', 'qx', 'qy', 'qz', 'qw'])
+        write_json(self.output_dir / 'metadata.json', {'schema_version': 2, 'scenario': self.config, 'model_names': self.names, 'spawn_times': self.spawn_times, 'background_start': self.background_start, 'motion_start': self.motion_start, 'motion_end': self.motion_end, 'completed': self.finished, 'scan_count': len(self.timestamps), 'scan_params': self.scan_params, 'pose_frames': self.frames, 'lidar_translation': [0.004, 0.0, 0.139], 'lidar_yaw': math.pi / 2})
+        self.get_logger().info(f'Saved {len(self.timestamps)} scans to {self.output_dir}')
 
     def cleanup(self):
-        """Remove the experimental object from Gazebo."""
-        if not self.spawn_requested:
-            return
-
-        try:
-            self.scenario.remove(self.object_name)
-            self.spawned = False
-            self.get_logger().info(f"Removed {self.object_name}")
-
-        except Exception as exc:
-            self.get_logger().warning(f"Object cleanup failed: {exc}")
+        self.pool.shutdown(wait=True)
+        for name in self.attempted:
+            try:
+                self.scenario.remove(name)
+            except Exception as exc:
+                self.get_logger().warning(f'Cleanup failed for {name}: {exc}')
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--scenario', default='configs/object_scenarios/multiple_objects.json')
+    args = parser.parse_args()
+    config = load_scenario(args.scenario)
     rclpy.init()
-    node = ObjectMotionTest()
-
-    startup_deadline = time.monotonic() + 300.0
-    last_sim_time = 0.0
-    last_progress = time.monotonic()
-
+    node = ObjectMotionTest(config)
+    last_time, last_progress = 0.0, time.monotonic()
+    startup = last_progress
     try:
         while rclpy.ok() and not node.finished:
             rclpy.spin_once(node, timeout_sec=0.1)
-
+            node.update()
             now = node.now()
-
-            if now > last_sim_time:
-                last_sim_time = now
-                last_progress = time.monotonic()
-
-            if node.start_time is None and time.monotonic() > startup_deadline:
-                raise RuntimeError("Timed out waiting for experiment initialization.")
-
-            if time.monotonic() - last_progress > 120.0:
-                raise RuntimeError("Simulation clock stopped progressing.")
-
-            if node.start_time is not None and now > node.start_time + node.duration + 10.0 and not node.finished:
-                raise RuntimeError("Trajectory plugin or final sensor recording failed to complete.")
-
+            if now > last_time:
+                last_time, last_progress = now, time.monotonic()
+            if time.monotonic() - last_progress > 120:
+                raise RuntimeError('Simulation clock stalled')
+            if node.motion_start is None and time.monotonic() - startup > 300:
+                raise RuntimeError('Experiment initialization timed out; inspect Gazebo plugin logs')
     except KeyboardInterrupt:
         pass
-
     finally:
-        node.timer.cancel()
-
         try:
             node.cleanup()
         finally:
-            try:
-                node.save_data()
-            finally:
-                node.destroy_node()
-
-                if rclpy.ok():
-                    rclpy.shutdown()
+            node.save()
+            node.destroy_node()
+            if rclpy.ok():
+                rclpy.shutdown()
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()

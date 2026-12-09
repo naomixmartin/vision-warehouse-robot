@@ -1,112 +1,85 @@
 import csv
 import json
-
 from pathlib import Path
-
 from gz.math7 import Pose3d
-from gz.sim8 import Model
-
-from robotics.object_scenario import LinearTrajectory
+from gz.sim8 import Model, Link
+from robotics.object_scenario import LinearTrajectory, write_json
 
 
 class ObjectTrajectoryPlugin:
-    """Execute and record scripted object trajectories inside Gazebo."""
+    """Execute synchronized motion and record actual world poses."""
 
     def __init__(self):
-        self.model = None
-        self.trajectory = None
-        self.output_dir = None
-
+        self.start = None
         self.spawn_time = None
-        self.motion_start = None
-        self.motion_end = None
-
-        self.duration = None
-        self.settle_duration = None
-
-        self.record_interval = 0.02
-        self.last_record_time = None
-        self.command_count = 0
+        self.last_poll = -1.0
+        self.last_sample = None
+        self.pending = None
         self.finished = False
+        self.count = 0
 
     def configure(self, entity, sdf, ecm, event_mgr):
-        """Initialize the model and read its trajectory configuration."""
         self.model = Model(entity)
-
-        start = tuple(sdf.get_double(f"start_{axis}") for axis in "xyz")
-        end = tuple(sdf.get_double(f"end_{axis}") for axis in "xyz")
-
-        self.trajectory = LinearTrajectory(start, end, sdf.get_double("speed"))
-        self.duration = sdf.get_double("duration")
-        self.settle_duration = sdf.get_double("settle_duration")
-        self.output_dir = Path(sdf.get_string("output_dir"))
-
-        self.output_dir.mkdir(parents=True, exist_ok=True)
-
-        with open(self.output_dir / "object_commands.csv", "w", newline="") as file:
-            csv.writer(file).writerow(["request_time", "response_time", "x", "y", "z"])
-
-        print(f"Trajectory plugin configured for {self.model.name(ecm)}", flush=True)
-
-    def write_status(self):
-        """Publish experiment timing through an atomic status file."""
-        status = {
-            "spawn_time": self.spawn_time,
-            "motion_start": self.motion_start,
-            "motion_end": self.motion_end,
-            "command_count": self.command_count,
-            "completed": self.finished
-        }
-
-        temporary = self.output_dir / "trajectory_status.tmp"
-        destination = self.output_dir / "trajectory_status.json"
-
-        temporary.write_text(json.dumps(status))
-        temporary.replace(destination)
-
-    def record_position(self, now, position):
-        """Record a timestamped simulator-side pose command."""
-        with open(self.output_dir / "object_commands.csv", "a", newline="") as file:
-            csv.writer(file).writerow([now, now, *position])
-
-        self.last_record_time = now
-        self.command_count += 1
+        self.link = Link(self.model.link_by_name(ecm, 'body'))
+        self.link.enable_velocity_checks(ecm, True)
+        path = Path(sdf.get_string('config_path'))
+        self.config = json.loads(path.read_text())
+        self.directory = path.parent
+        self.obj = self.config['object']
+        self.trajectory = LinearTrajectory(self.obj['start'], self.obj['end'], self.obj['speed'])
+        self.interval = 1 / self.config['ground_truth_rate']
+        self.commands_file = open(self.directory / 'commands.csv', 'w', newline='')
+        self.truth_file = open(self.directory / 'ground_truth.csv', 'w', newline='')
+        self.commands = csv.writer(self.commands_file)
+        self.truth = csv.writer(self.truth_file)
+        self.commands.writerow(['timestamp', 'object_id', 'x', 'y', 'z'])
+        self.truth.writerow(['timestamp', 'object_id', 'x', 'y', 'z', 'qx', 'qy', 'qz', 'qw'])
+        print(f'Trajectory configured: {self.obj["id"]}', flush=True)
 
     def pre_update(self, info, ecm):
-        """Update the object trajectory using simulation time."""
         if info.paused or self.finished:
             return
-
         now = info.sim_time.total_seconds()
-
         if self.spawn_time is None:
             self.spawn_time = now
-            self.motion_start = now + self.settle_duration
-
-            self.record_position(now, self.trajectory.start)
-            self.write_status()
-
-        elapsed = now - self.motion_start
-
-        if elapsed < 0:
-            return
-
-        complete = elapsed >= self.duration
-        position = self.trajectory.position(min(elapsed, self.duration))
-
+        if self.start is None and now - self.last_poll >= 0.02:
+            self.last_poll = now
+            signal = self.directory.parent / 'start.json'
+            if signal.exists():
+                self.start = json.loads(signal.read_text())['motion_start']
+        elapsed = 0.0 if self.start is None else max(0.0, min(now - self.start, self.config['duration']) - self.obj.get('start_delay', 0.0))
+        position = self.trajectory.position(elapsed)
         self.model.set_world_pose_cmd(ecm, Pose3d(*position, 0.0, 0.0, 0.0))
+        final = self.start is not None and now >= self.start + self.config['duration']
+        if self.last_sample is None or now - self.last_sample >= self.interval - 1e-9 or final:
+            self.pending = (now, position, final)
 
-        if complete or now - self.last_record_time >= self.record_interval:
-            self.record_position(now, position)
-
-        if complete:
-            self.motion_end = now
+    def post_update(self, info, ecm):
+        if info.paused or self.pending is None or self.finished:
+            return
+        now, position, final = self.pending
+        self.pending = None
+        pose = self.link.world_pose(ecm)
+        if pose is None:
+            # world pose components may not be available on all model types
+            return
+        p, q = pose.pos(), pose.rot()
+        self.commands.writerow([now, self.obj['id'], *position])
+        self.truth.writerow([info.sim_time.total_seconds(), self.obj['id'], p.x(), p.y(), p.z(), q.x(), q.y(), q.z(), q.w()])
+        self.last_sample = now
+        self.count += 1
+        if self.count == 1:
+            write_json(self.directory / 'ready.json', {'spawn_time': self.spawn_time})
+        if final:
+            self.commands_file.close()
+            self.truth_file.close()
             self.finished = True
-            self.write_status()
-
-            print(f"Object trajectory complete | recorded commands={self.command_count}", flush=True)
+            write_json(self.directory / 'done.json', {'motion_start': self.start, 'motion_end': now, 'samples': self.count})
+            print(f'Trajectory complete: {self.obj["id"]}, samples={self.count}', flush=True)
+        elif self.count % 50 == 0:
+            self.commands_file.flush()
+            self.truth_file.flush()
 
 
 def get_system():
-    """Return the trajectory system to Gazebo's Python loader."""
     return ObjectTrajectoryPlugin()
