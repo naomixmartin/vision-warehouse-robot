@@ -1,0 +1,35 @@
+{
+  "name": "single_object",
+  "duration": 20.0,
+  "background_duration": 2.0,
+  "settle_duration": 1.0,
+  "ground_truth_rate": 50.0,
+  "objects": [
+    {
+      "id": "box_1",
+      "size": [
+        0.3,
+        0.3,
+        0.5
+      ],
+      "color": [
+        1,
+        0,
+        0,
+        1
+      ],
+      "start": [
+        1.5,
+        0,
+        0.25
+      ],
+      "end": [
+        3,
+        0,
+        0.25
+      ],
+      "speed": 0.3,
+      "start_delay": 0
+    }
+  ]
+}

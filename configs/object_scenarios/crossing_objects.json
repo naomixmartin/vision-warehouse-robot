@@ -1,0 +1,61 @@
+{
+  "name": "crossing_objects",
+  "duration": 20.0,
+  "background_duration": 2.0,
+  "settle_duration": 1.0,
+  "ground_truth_rate": 50.0,
+  "objects": [
+    {
+      "id": "box_1",
+      "size": [
+        0.3,
+        0.3,
+        0.5
+      ],
+      "color": [
+        1,
+        0,
+        0,
+        1
+      ],
+      "start": [
+        1.5,
+        -0.6,
+        0.25
+      ],
+      "end": [
+        3,
+        -0.6,
+        0.25
+      ],
+      "speed": 0.3,
+      "start_delay": 0
+    },
+    {
+      "id": "box_2",
+      "size": [
+        0.3,
+        0.3,
+        0.5
+      ],
+      "color": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "start": [
+        2.25,
+        0.3,
+        0.25
+      ],
+      "end": [
+        2.25,
+        -1.2,
+        0.25
+      ],
+      "speed": 0.25,
+      "start_delay": 3
+    }
+  ]
+}
