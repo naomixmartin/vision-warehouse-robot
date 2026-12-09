@@ -37,7 +37,7 @@ class ObjectMotionTest(Node):
         )
 
         self.duration = 20.0
-        self.update_rate = 10.0
+        self.update_rate = 5.0
         self.background_duration = 2.0
         self.settle_duration = 1.0
 
