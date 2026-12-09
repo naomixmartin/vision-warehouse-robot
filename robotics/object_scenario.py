@@ -4,6 +4,9 @@ import re
 import subprocess
 import time
 
+from pathlib import Path
+from xml.sax.saxutils import escape
+
 
 class ObjectScenario:
     """Manage scripted objects in a Gazebo world."""
@@ -32,7 +35,6 @@ class ObjectScenario:
             except subprocess.TimeoutExpired:
                 error = "Subprocess timed out"
 
-            # retry transient timeout failures only
             if "timed out" not in error.lower() and "timeout" not in error.lower():
                 break
 
@@ -42,17 +44,49 @@ class ObjectScenario:
 
         raise RuntimeError(f"Gazebo service {service} failed: {error}")
 
-
     def _pose(self, x, y, z, yaw=0.0):
         """Construct a Gazebo pose message."""
         qz = math.sin(yaw / 2)
         qw = math.cos(yaw / 2)
         return f"position: {{x: {x}, y: {y}, z: {z}}}, orientation: {{z: {qz}, w: {qw}}}"
 
-    def spawn_box(self, name, position, size=(0.3, 0.3, 0.5), color=(1.0, 0.0, 0.0, 1.0)):
-        """Spawn a static box that can be repositioned programmatically."""
+    def _trajectory_plugin(self, trajectory, duration, settle_duration, output_dir):
+        """Construct the simulator-side trajectory plugin configuration."""
+        output_dir = escape(str(Path(output_dir).resolve()))
+
+        return f"""
+        <plugin filename="gz-sim-python-system-loader-system" name="gz::sim::systems::PythonSystemLoader">
+            <module_name>robotics.object_trajectory_plugin</module_name>
+            <start_x>{trajectory.start[0]}</start_x>
+            <start_y>{trajectory.start[1]}</start_y>
+            <start_z>{trajectory.start[2]}</start_z>
+            <end_x>{trajectory.end[0]}</end_x>
+            <end_y>{trajectory.end[1]}</end_y>
+            <end_z>{trajectory.end[2]}</end_z>
+            <speed>{trajectory.speed}</speed>
+            <duration>{duration}</duration>
+            <settle_duration>{settle_duration}</settle_duration>
+            <output_dir>{output_dir}</output_dir>
+        </plugin>
+        """
+
+    def spawn_box(self, name, position, size=(0.3, 0.3, 0.5), color=(1.0, 0.0, 0.0, 1.0), trajectory=None, duration=20.0, settle_duration=1.0, output_dir=None):
+        """Spawn a box with optional simulator-side trajectory control."""
         dimensions = " ".join(map(str, size))
         rgba = " ".join(map(str, color))
+        plugin = ""
+
+        if trajectory is not None:
+            if output_dir is None:
+                raise ValueError("An output directory is required for trajectory recording.")
+
+            if duration <= 0 or settle_duration < 0:
+                raise ValueError("Invalid experiment duration.")
+
+            if tuple(position) != trajectory.start:
+                raise ValueError("Spawn position must match the trajectory start.")
+
+            plugin = self._trajectory_plugin(trajectory, duration, settle_duration, output_dir)
 
         sdf = f"""
         <sdf version="1.9">
@@ -70,13 +104,13 @@ class ObjectScenario:
                         </material>
                     </visual>
                 </link>
+                {plugin}
             </model>
         </sdf>
         """
 
         pose = self._pose(*position)
         request = f"sdf: {json.dumps(sdf)}, pose: {{{pose}}}"
-
         return self._request("create", "gz.msgs.EntityFactory", request)
 
     def set_pose(self, name, position, yaw=0.0):
@@ -110,5 +144,4 @@ class LinearTrajectory:
         """Return the position along a repeating back-and-forth trajectory."""
         phase = max(0.0, elapsed) % self.period
         alpha = phase / self.duration if phase <= self.duration else (self.period - phase) / self.duration
-
         return tuple(a + alpha * (b - a) for a, b in zip(self.start, self.end))

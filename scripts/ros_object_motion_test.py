@@ -20,7 +20,7 @@ from robotics.object_scenario import ObjectScenario, LinearTrajectory
 
 
 class ObjectMotionTest(Node):
-    """Record LiDAR measurements during scripted object motion."""
+    """Record sensor data during simulator-controlled object motion."""
 
     def __init__(self):
         super().__init__("object_motion_test")
@@ -30,25 +30,21 @@ class ObjectMotionTest(Node):
         self.object_name = f"tracking_box_{uuid.uuid4().hex[:8]}"
         self.box_size = (0.3, 0.3, 0.5)
 
-        self.trajectory = LinearTrajectory(
-            start=(1.5, 0.0, 0.25),
-            end=(3.0, 0.0, 0.25),
-            speed=0.3
-        )
+        self.trajectory = LinearTrajectory(start=(1.5, 0.0, 0.25), end=(3.0, 0.0, 0.25), speed=0.3)
 
         self.duration = 20.0
-        self.update_rate = 5.0
         self.background_duration = 2.0
         self.settle_duration = 1.0
+        self.final_record_duration = 0.5
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         root = Path(__file__).resolve().parents[1]
         self.output_dir = root / "data" / "processed" / "object_motion_test" / timestamp
         self.output_dir.mkdir(parents=True, exist_ok=False)
 
+        self.spawn_requested = False
         self.spawned = False
         self.finished = False
-        self.phase = "background"
 
         self.background_start = None
         self.spawn_time = None
@@ -62,14 +58,14 @@ class ObjectMotionTest(Node):
 
         self.scan_ranges = []
         self.scan_times = []
-        self.scan_phases = []
-        self.commands = []
         self.robot_poses = []
+        self.odometry = []
         self.scan_params = None
 
         self.scan_sub = self.create_subscription(LaserScan, "/scan", self.scan_callback, qos_profile_sensor_data)
         self.pose_sub = self.create_subscription(Odometry, "/sim_ground_truth_pose", self.pose_callback, qos_profile_sensor_data)
-        self.timer = self.create_timer(1.0 / self.update_rate, self.update)
+        self.odom_sub = self.create_subscription(Odometry, "/odom", self.odom_callback, qos_profile_sensor_data)
+        self.timer = self.create_timer(0.1, self.update)
 
         self.get_logger().info("Waiting for simulation clock and LiDAR...")
         self.get_logger().info(f"Output directory: {self.output_dir}")
@@ -78,8 +74,7 @@ class ObjectMotionTest(Node):
         """Return current simulation time in seconds."""
         return self.get_clock().now().nanoseconds * 1e-9
 
-    @staticmethod
-    def stamp_time(stamp):
+    def stamp_time(self, stamp):
         """Convert a ROS timestamp into seconds."""
         return stamp.sec + stamp.nanosec * 1e-9
 
@@ -100,19 +95,21 @@ class ObjectMotionTest(Node):
 
         self.scan_ranges.append(np.asarray(msg.ranges, dtype=np.float32))
         self.scan_times.append(self.latest_scan_time)
-        self.scan_phases.append(self.phase)
+
+    def pose_row(self, msg):
+        """Convert an odometry message into a timestamped pose."""
+        position = msg.pose.pose.position
+        orientation = msg.pose.pose.orientation
+
+        return [self.stamp_time(msg.header.stamp), position.x, position.y, position.z, orientation.x, orientation.y, orientation.z, orientation.w]
 
     def pose_callback(self, msg):
-        """Record the robot's simulator ground truth pose."""
-        pose = msg.pose.pose
-        position = pose.position
-        orientation = pose.orientation
+        """Record simulator ground truth robot poses."""
+        self.robot_poses.append(self.pose_row(msg))
 
-        self.robot_poses.append([
-            self.stamp_time(msg.header.stamp),
-            position.x, position.y, position.z,
-            orientation.x, orientation.y, orientation.z, orientation.w
-        ])
+    def odom_callback(self, msg):
+        """Record estimated robot poses from wheel odometry."""
+        self.odometry.append(self.pose_row(msg))
 
     def measure_forward_range(self):
         """Measure the closest valid return in the forward direction."""
@@ -124,28 +121,22 @@ class ObjectMotionTest(Node):
         angles = scan.angle_min + np.arange(len(ranges)) * scan.angle_increment
 
         # the lidar is rotated 90 degrees relative to the robot
-        forward_angle = -math.pi / 2
-        angular_window = math.radians(3.0)
-
-        valid = (
-            np.isfinite(ranges)
-            & (ranges >= scan.range_min)
-            & (ranges <= scan.range_max)
-            & (np.abs(angles - forward_angle) <= angular_window)
-        )
+        forward = np.abs(angles + math.pi / 2) <= math.radians(3.0)
+        valid = np.isfinite(ranges) & (ranges >= scan.range_min) & (ranges <= scan.range_max) & forward
 
         return float(np.min(ranges[valid])) if np.any(valid) else float("nan")
 
-    def command_position(self, position):
-        """Command an object position and record the request timing."""
-        request_time = self.now()
-        self.scenario.set_pose(self.object_name, position)
-        response_time = self.now()
+    def read_status(self):
+        """Read the simulator-side trajectory status."""
+        path = self.output_dir / "trajectory_status.json"
 
-        self.commands.append([request_time, response_time, *position])
+        if not path.exists():
+            return None
+
+        return json.loads(path.read_text())
 
     def update(self):
-        """Record the background, spawn the object, and execute its trajectory."""
+        """Manage background recording, spawning, and experiment completion."""
         if self.finished:
             return
 
@@ -154,7 +145,6 @@ class ObjectMotionTest(Node):
         if now <= 0 or self.latest_scan is None:
             return
 
-        # record the empty warehouse before spawning the box
         if self.background_start is None:
             self.background_start = now
             self.get_logger().info("Recording static background.")
@@ -164,96 +154,86 @@ class ObjectMotionTest(Node):
             if now - self.background_start < self.background_duration:
                 return
 
-            self.phase = "settling"
-
-            self.scenario.spawn_box(
-                name=self.object_name,
-                position=self.trajectory.start,
-                size=self.box_size,
-                color=(1.0, 0.0, 0.0, 1.0)
-            )
+            self.spawn_requested = True
+            self.scenario.spawn_box(name=self.object_name, position=self.trajectory.start, size=self.box_size, trajectory=self.trajectory, duration=self.duration, settle_duration=self.settle_duration, output_dir=self.output_dir)
 
             self.spawned = True
-            self.spawn_time = self.now()
-
-            self.commands.append([now, self.spawn_time, *self.trajectory.start])
-            self.get_logger().info(f"Spawned {self.object_name}")
+            self.get_logger().info(f"Spawned {self.object_name} with trajectory plugin")
             return
 
-        # allow the lidar to observe the newly spawned object
+        status = self.read_status()
+
+        if status is None:
+            return
+
+        self.spawn_time = status["spawn_time"]
+        self.command_count = status["command_count"]
+
         if self.start_time is None:
-            if now - self.spawn_time < self.settle_duration:
-                return
-
-            if self.latest_scan_time <= self.spawn_time + self.settle_duration:
-                return
-
-            self.start_time = now
-            self.phase = "motion"
-
-            self.get_logger().info(f"Initial LiDAR range={self.measure_forward_range():.3f}m")
-            self.get_logger().info("Starting continuous object motion.")
-            return
+            self.start_time = status["motion_start"]
+            self.get_logger().info(f"Plugin initialized | motion start={self.start_time:.3f}s")
 
         elapsed = now - self.start_time
 
-        if elapsed >= self.duration:
-            self.command_position(self.trajectory.start)
-
-            self.end_time = self.now()
-            self.finished = True
-            self.timer.cancel()
-
-            effective_rate = self.command_count / elapsed
-
-            self.get_logger().info(
-                f"Experiment complete | duration={elapsed:.2f}s | "
-                f"commands={self.command_count} | update rate={effective_rate:.2f} Hz"
-            )
-            return
-
-        position = self.trajectory.position(elapsed)
-        self.command_position(position)
-        self.command_count += 1
-
-        if elapsed - self.last_log_time >= 1.0:
-            measured_range = self.measure_forward_range()
-            scan_age = self.now() - self.latest_scan_time
-
-            self.get_logger().info(
-                f"t={elapsed:.2f}s | commanded x={position[0]:.3f}m | "
-                f"LiDAR range={measured_range:.3f}m | scan age={scan_age:.3f}s"
-            )
-
+        if elapsed >= 0 and elapsed - self.last_log_time >= 1.0:
+            self.get_logger().info(f"t={elapsed:.2f}s | LiDAR range={self.measure_forward_range():.3f}m")
             self.last_log_time = elapsed
 
+        if status["completed"]:
+            self.end_time = status["motion_end"]
+
+            if now >= self.end_time + self.final_record_duration and self.latest_scan_time >= self.end_time:
+                self.finished = True
+                self.timer.cancel()
+                self.get_logger().info(f"Experiment complete | duration={self.end_time - self.start_time:.2f}s | commands recorded={self.command_count}")
+
+    def scan_phases(self):
+        """Classify scans using simulator-side experiment timestamps."""
+        phases = []
+
+        for timestamp in self.scan_times:
+            if self.spawn_time is None or timestamp < self.spawn_time:
+                phases.append("background")
+            elif self.start_time is None or timestamp < self.start_time:
+                phases.append("settling")
+            elif self.end_time is None or timestamp <= self.end_time:
+                phases.append("motion")
+            else:
+                phases.append("finished")
+
+        return np.asarray(phases)
+
+    def save_poses(self, filename, rows):
+        """Save timestamped robot pose measurements."""
+        with open(self.output_dir / filename, "w", newline="") as file:
+            writer = csv.writer(file)
+            writer.writerow(["timestamp", "x", "y", "z", "qx", "qy", "qz", "qw"])
+            writer.writerows(rows)
+
     def save_data(self):
-        """Save recorded sensor data and experiment configuration."""
+        """Save recorded sensor data and experiment metadata."""
+        status = self.read_status()
+
+        if status is not None:
+            self.spawn_time = status["spawn_time"]
+            self.start_time = status["motion_start"]
+            self.end_time = status["motion_end"]
+            self.command_count = status["command_count"]
+
         if not self.scan_ranges:
             self.get_logger().warning("No LiDAR scans recorded.")
             return
 
-        np.savez_compressed(
-            self.output_dir / "lidar_scans.npz",
-            ranges=np.stack(self.scan_ranges),
-            timestamps=np.asarray(self.scan_times),
-            phases=np.asarray(self.scan_phases),
-            angle_min=self.scan_params["angle_min"],
-            angle_max=self.scan_params["angle_max"],
-            angle_increment=self.scan_params["angle_increment"],
-            range_min=self.scan_params["range_min"],
-            range_max=self.scan_params["range_max"]
-        )
+        np.savez_compressed(self.output_dir / "lidar_scans.npz", ranges=np.stack(self.scan_ranges), timestamps=np.asarray(self.scan_times), phases=self.scan_phases(), angle_min=self.scan_params["angle_min"], angle_max=self.scan_params["angle_max"], angle_increment=self.scan_params["angle_increment"], range_min=self.scan_params["range_min"], range_max=self.scan_params["range_max"])
 
-        with open(self.output_dir / "object_commands.csv", "w", newline="") as file:
-            writer = csv.writer(file)
-            writer.writerow(["request_time", "response_time", "x", "y", "z"])
-            writer.writerows(self.commands)
+        commands_path = self.output_dir / "object_commands.csv"
 
-        with open(self.output_dir / "robot_pose.csv", "w", newline="") as file:
-            writer = csv.writer(file)
-            writer.writerow(["timestamp", "x", "y", "z", "qx", "qy", "qz", "qw"])
-            writer.writerows(self.robot_poses)
+        if not commands_path.exists():
+            with open(commands_path, "w", newline="") as file:
+                csv.writer(file).writerow(["request_time", "response_time", "x", "y", "z"])
+
+        self.save_poses("robot_pose.csv", self.robot_poses)
+        self.save_poses("odometry.csv", self.odometry)
 
         metadata = {
             "object_name": self.object_name,
@@ -262,7 +242,8 @@ class ObjectMotionTest(Node):
             "trajectory_end": self.trajectory.end,
             "speed": self.trajectory.speed,
             "duration": self.duration,
-            "update_rate": self.update_rate,
+            "motion_controller": "gazebo_python_plugin",
+            "command_record_rate": 50.0,
             "background_start": self.background_start,
             "spawn_time": self.spawn_time,
             "motion_start": self.start_time,
@@ -282,7 +263,7 @@ class ObjectMotionTest(Node):
 
     def cleanup(self):
         """Remove the experimental object from Gazebo."""
-        if not self.spawned:
+        if not self.spawn_requested:
             return
 
         try:
@@ -298,27 +279,45 @@ def main():
     rclpy.init()
     node = ObjectMotionTest()
 
-    startup_deadline = time.monotonic() + 180.0
+    startup_deadline = time.monotonic() + 300.0
+    last_sim_time = 0.0
+    last_progress = time.monotonic()
 
     try:
         while rclpy.ok() and not node.finished:
             rclpy.spin_once(node, timeout_sec=0.1)
 
+            now = node.now()
+
+            if now > last_sim_time:
+                last_sim_time = now
+                last_progress = time.monotonic()
+
             if node.start_time is None and time.monotonic() > startup_deadline:
-                raise RuntimeError("Timed out during experiment initialization.")
+                raise RuntimeError("Timed out waiting for experiment initialization.")
+
+            if time.monotonic() - last_progress > 120.0:
+                raise RuntimeError("Simulation clock stopped progressing.")
+
+            if node.start_time is not None and now > node.start_time + node.duration + 10.0 and not node.finished:
+                raise RuntimeError("Trajectory plugin or final sensor recording failed to complete.")
 
     except KeyboardInterrupt:
         pass
 
     finally:
-        try:
-            node.save_data()
-        finally:
-            node.cleanup()
-            node.destroy_node()
+        node.timer.cancel()
 
-            if rclpy.ok():
-                rclpy.shutdown()
+        try:
+            node.cleanup()
+        finally:
+            try:
+                node.save_data()
+            finally:
+                node.destroy_node()
+
+                if rclpy.ok():
+                    rclpy.shutdown()
 
 
 if __name__ == "__main__":
