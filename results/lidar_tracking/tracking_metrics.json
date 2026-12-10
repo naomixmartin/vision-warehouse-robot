@@ -1,0 +1,66 @@
+{
+  "evaluated_frames": 1240,
+  "skipped_motion_frames": 0,
+  "match_gate_m": 0.45,
+  "visibility_min_beams": 3,
+  "visibility_hit_tolerance_m": 0.06,
+  "detection_visible_only": {
+    "true_positives": 76,
+    "false_positives": 3502,
+    "false_negatives": 1240,
+    "precision": 0.021240916713247623,
+    "recall": 0.057750759878419454
+  },
+  "tracking_all_present_objects": {
+    "true_positives": 2460,
+    "false_positives": 1240,
+    "false_negatives": 1260,
+    "precision": 0.6648648648648648,
+    "recall": 0.6612903225806451
+  },
+  "position_rmse_m": 0.13700790323218737,
+  "velocity_rmse_mps": 0.587043759384694,
+  "id_switches": 0,
+  "fragmentations": 0,
+  "objects": {
+    "pedestrian_1": {
+      "frames": 1240,
+      "visible_frames": 75,
+      "visible_detection_matches": 75,
+      "track_matches": 1220,
+      "occluded_track_matches": 1145,
+      "id_switches": 0,
+      "fragmentations": 0,
+      "position_rmse_m": 0.14893936691456477,
+      "velocity_rmse_mps": 0.6672284373795135,
+      "visible_detection_recall": 1.0,
+      "occluded_track_coverage": 0.9828326180257511
+    },
+    "pedestrian_2": {
+      "frames": 1240,
+      "visible_frames": 1,
+      "visible_detection_matches": 1,
+      "track_matches": 1240,
+      "occluded_track_matches": 1239,
+      "id_switches": 0,
+      "fragmentations": 0,
+      "position_rmse_m": 0.1241548413033875,
+      "velocity_rmse_mps": 0.4956501942166948,
+      "visible_detection_recall": 1.0,
+      "occluded_track_coverage": 1.0
+    },
+    "forklift_1": {
+      "frames": 1240,
+      "visible_frames": 1240,
+      "visible_detection_matches": 0,
+      "track_matches": 0,
+      "occluded_track_matches": 0,
+      "id_switches": 0,
+      "fragmentations": 0,
+      "position_rmse_m": null,
+      "velocity_rmse_mps": null,
+      "visible_detection_recall": 0.0,
+      "occluded_track_coverage": null
+    }
+  }
+}

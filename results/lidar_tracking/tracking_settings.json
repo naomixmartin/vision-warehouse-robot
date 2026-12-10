@@ -1,0 +1,31 @@
+{
+  "map_path": "/Users/naomimartin/Documents/vision-warehouse-robot/maps/warehouse.yaml",
+  "map_from_odom": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "static_tolerance_m": 0.12,
+  "min_cluster_points": 3,
+  "center_offset_m": 0.1,
+  "clustering": "dbscan",
+  "dbscan_epsilon_m": 0.6,
+  "dbscan_min_samples": 3,
+  "max_cluster_extent_m": null,
+  "max_track_age_s": 1.2,
+  "distance_gate_m": 0.65,
+  "mahalanobis_gate_squared": 9.21,
+  "measurement_std_m": 0.25,
+  "acceleration_std": 0.8,
+  "min_hits": 3,
+  "sparse_min_hits": 6,
+  "tentative_age_s": 0.2,
+  "debug": false,
+  "max_pose_gap_s": 0.25,
+  "processed_frames": 1523,
+  "skipped_frames": 18,
+  "mean_processing_ms": 3.685655854064519,
+  "p95_processing_ms": 2.9191409907070915,
+  "tracking_frame": "map",
+  "assumes_map_matches_gazebo_world": true
+}
