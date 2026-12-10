@@ -24,8 +24,12 @@
   "max_pose_gap_s": 0.25,
   "processed_frames": 1523,
   "skipped_frames": 18,
-  "mean_processing_ms": 3.685655854064519,
-  "p95_processing_ms": 2.9191409907070915,
+  "mean_processing_ms": 3.5384657070750354,
+  "p95_processing_ms": 2.6814266107976437,
   "tracking_frame": "map",
-  "assumes_map_matches_gazebo_world": true
+  "assumes_map_matches_gazebo_world": true,
+  "gif_fps": 12,
+  "gif_speed": 2.0,
+  "experiment_directory": "data/processed/object_motion_test/20261210_000457",
+  "profile": "lidar_tracking_final"
 }

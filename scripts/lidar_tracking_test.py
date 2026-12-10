@@ -1,6 +1,7 @@
 import argparse
 import json
 import time
+import shutil
 
 from pathlib import Path
 
@@ -227,7 +228,9 @@ def run_tracking(directory, map_path, map_from_odom, tolerance, min_points, cent
 def main():
     """Parse tracking parameters and run the offline experiment."""
     parser = argparse.ArgumentParser()
-    parser.add_argument('directory')
+    parser.add_argument('directory', nargs='?', help='Recorded experiment directory')
+    parser.add_argument('--config', type=Path, help='Load experiment settings from JSON')
+    parser.add_argument('--publish-results', type=Path, help='Copy final GIF, settings and metrics to this directory')
     parser.add_argument('--map', default='maps/warehouse.yaml')
     parser.add_argument('--map-from-odom', nargs=3, type=float, default=[0.0, 0.0, 0.0], metavar=('X', 'Y', 'YAW'))
     parser.add_argument('--static-tolerance', type=float, default=0.12)
@@ -252,7 +255,25 @@ def main():
     parser.add_argument('--no-gif', action='store_true', help='Skip GIF export')
     parser.add_argument('--fps', type=int, default=12)
     parser.add_argument('--speed', type=float, default=2.0)
+    # load saved defaults before parsing explicit command-line overrides
+    config_args, _ = parser.parse_known_args()
+    if config_args.config is not None:
+        try:
+            config = json.loads(config_args.config.read_text())
+            if not isinstance(config, dict):
+                raise ValueError('Expected a JSON object')
+            supported = {action.dest for action in parser._actions} - {'help', 'config'}
+            unknown = set(config) - supported
+            if unknown:
+                raise ValueError(f'Unknown settings: {sorted(unknown)}')
+            parser.set_defaults(**config)
+        except (OSError, ValueError) as error:
+            parser.error(f'Cannot load configuration: {error}')
     args = parser.parse_args()
+    if args.directory is None:
+        parser.error('Provide an experiment directory or a configuration containing directory')
+    if args.publish_results and (args.tracking_only or args.no_gif):
+        parser.error('Publishing final results requires evaluation and GIF export')
     if not np.isfinite(args.epsilon) or args.epsilon <= 0 or args.dbscan_min_samples < 1 or not np.isfinite(args.max_extent) or args.max_extent < 0:
         parser.error('Invalid clustering parameters')
     profile = args.profile or ('lidar_tracking' if args.clustering == 'adaptive' else 'lidar_tracking_' + args.clustering.replace('-', '_'))
@@ -266,6 +287,11 @@ def main():
         parser.error('Invalid tracker or GIF parameters')
 
     run_tracking(args.directory, args.map, args.map_from_odom, args.static_tolerance, args.min_points, args.center_offset, args.max_age, args.max_pose_gap, args.clustering, args.epsilon, args.dbscan_min_samples, args.max_extent or None, profile, args.debug, args.distance_gate, args.mahalanobis_gate, args.measurement_std, args.acceleration_std, args.min_hits, args.tentative_age, args.sparse_min_hits)
+    output = Path(args.directory) / profile
+    settings_path = output / 'tracking_settings.json'
+    settings = json.loads(settings_path.read_text())
+    settings.update({'gif_fps': args.fps, 'gif_speed': args.speed, 'experiment_directory': str(args.directory), 'profile': profile})
+    settings_path.write_text(json.dumps(settings, indent=2) + '\n')
     if not args.tracking_only:
         from scripts.evaluate_lidar_tracking import evaluate
         from scripts.visualize_lidar_tracking import visualize
@@ -278,6 +304,17 @@ def main():
                 print('Skipping GIF: no confirmed tracks')
             else:
                 export(args.directory, args.map, args.fps, args.speed, False, profile=profile)
+                if args.publish_results:
+                    destination = Path(args.publish_results)
+                    destination.mkdir(parents=True, exist_ok=True)
+                    for name in ('lidar_tracking.gif', 'tracking_metrics.json', 'tracking_settings.json'):
+                        source = output / name
+                        target = destination / name
+                        if source.resolve() != target.resolve():
+                            shutil.copy2(source, target)
+                    print(f'Published final results to {destination}')
+            if args.publish_results and pd.read_csv(output / 'tracks.csv').empty:
+                raise RuntimeError('No confirmed tracks; final results were not published')
 
 
 if __name__ == '__main__':

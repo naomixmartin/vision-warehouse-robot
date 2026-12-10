@@ -1,0 +1,32 @@
+{
+  "directory": "data/processed/object_motion_test/20261210_000457",
+  "map": "maps/warehouse.yaml",
+  "map_from_odom": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "static_tolerance": 0.12,
+  "min_points": 3,
+  "center_offset": 0.1,
+  "max_age": 1.2,
+  "max_pose_gap": 0.25,
+  "clustering": "dbscan",
+  "epsilon": 0.6,
+  "dbscan_min_samples": 3,
+  "max_extent": 0,
+  "profile": "lidar_tracking_final",
+  "debug": false,
+  "distance_gate": 0.65,
+  "mahalanobis_gate": 9.21,
+  "measurement_std": 0.25,
+  "acceleration_std": 0.8,
+  "min_hits": 3,
+  "sparse_min_hits": 6,
+  "tentative_age": 0.2,
+  "tracking_only": false,
+  "no_gif": false,
+  "fps": 12,
+  "speed": 2.0,
+  "publish_results": "results/lidar_tracking"
+}
