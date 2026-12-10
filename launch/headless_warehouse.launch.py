@@ -88,7 +88,7 @@ def generate_launch_description():
     )
 
     # load simulation-specific controller parameters
-    config_file = str(Path(__file__).resolve().parents[1] / "config" / "motion_control_sim.yaml")
+    config_file = str(Path(__file__).resolve().parents[1] / "configs" / "motion_control_sim.yaml")
 
     robot_group = GroupAction([
         SetParametersFromFile(config_file),
