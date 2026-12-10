@@ -1,0 +1,23 @@
+{
+  "directory": "data/processed/perception/object_motion_test/20261210_000457",
+  "depth_tracking": true,
+  "foreground": "depth",
+  "profile": "camera_depth_tracking_final",
+  "publish_results": "results/camera_tracking",
+  "fps": 10,
+  "depth_epsilons": [
+    0.4
+  ],
+  "depth_threshold": 0.15,
+  "depth_stride": 2,
+  "depth_min_samples": 5,
+  "depth_min_points": 50,
+  "max_sync_gap": 0.05,
+  "max_age": 0.8,
+  "depth_min_hits": 3,
+  "depth_tentative_age": 0.25,
+  "depth_distance_gate": 0.65,
+  "depth_mahalanobis_gate": 9.21,
+  "depth_measurement_std": 0.15,
+  "depth_acceleration_std": 0.8
+}

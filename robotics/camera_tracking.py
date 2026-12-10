@@ -1,7 +1,7 @@
 import numpy as np
 
 from robotics.kalman_filter import ConstantVelocityKalmanFilter
-from robotics.multi_object_tracking import gated_assignment
+from robotics.multi_object_tracking import MultiObjectTracker, gated_assignment
 
 
 def box_iou(box_a, box_b):
@@ -130,3 +130,35 @@ class CameraTracker:
             self.next_id += 1
 
         return [track.snapshot() for track in self.tracks if track.confirmed]
+
+
+class DepthCameraTracker(MultiObjectTracker):
+    """Track horizontal position and depth using the existing metric tracker."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.last_detections = {}
+        self.current_detections = {}
+
+    def associate(self, detections):
+        """Preserve the exact assignment to each cluster for visualization."""
+        matches = super().associate(detections)
+        self.current_detections = {self.tracks[i].id: detections[j] for i, j in matches}
+        used = {j for _, j in matches}
+        new_detections = [detection for j, detection in enumerate(detections) if j not in used]
+        for track_id, detection in enumerate(new_detections, start=self.next_id):
+            self.current_detections[track_id] = detection
+        return matches
+
+    def update(self, detections, timestamp):
+        """Return persistent optical-frame XZ tracks and their last observed boxes."""
+        measurements = [{**detection, 'position': np.asarray(detection['xyz'])[[0, 2]]} for detection in detections]
+        states = super().update(measurements, timestamp)
+        self.last_detections.update(self.current_detections)
+        active = {track.id for track in self.tracks}
+        self.last_detections = {key: value for key, value in self.last_detections.items() if key in active}
+        snapshots = []
+        for state in states:
+            detection = self.last_detections[state['track_id']]
+            snapshots.append({'track_id': state['track_id'], 'x_m': state['x'], 'z_m': state['y'], 'vx_mps': state['vx'], 'vz_mps': state['vy'], 'matched': state['matched'], 'hits': state['hits'], 'position_std_m': state['position_std'], 'cluster_id': detection['label'] if state['matched'] else -1, 'observed_x_m': float(detection['xyz'][0]), 'observed_y_m': float(detection['xyz'][1]), 'observed_z_m': float(detection['xyz'][2]), 'x': int(detection['bbox'][0]), 'y': int(detection['bbox'][1]), 'width': int(detection['bbox'][2]), 'height': int(detection['bbox'][3])})
+        return snapshots
