@@ -2,6 +2,7 @@ import json
 import math
 import re
 import subprocess
+import xml.etree.ElementTree as ET
 
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -23,56 +24,39 @@ class LinearTrajectory:
         self.period = 2 * self.duration
 
     def position(self, elapsed):
-        """Calculate the object position at a given elapsed time."""
+        """Calculate position along the back-and-forth trajectory."""
         phase = max(0.0, elapsed) % self.period
         alpha = min(phase, self.period - phase) / self.duration
-
         return tuple(start + alpha * (end - start) for start, end in zip(self.start, self.end))
+
+    def heading(self, elapsed):
+        """Calculate the direction of travel in the horizontal plane."""
+        heading = math.atan2(self.end[1] - self.start[1], self.end[0] - self.start[0])
+        return heading if max(0.0, elapsed) % self.period < self.duration else heading + math.pi
+
+
+def write_json(path, data):
+    """Atomically publish a JSON file."""
+    path = Path(path)
+    temporary = path.with_suffix('.tmp')
+    temporary.write_text(json.dumps(data, indent=2))
+    temporary.replace(path)
 
 
 def validate_scenario_parameters(config):
-    """Validate the experiment timing and recording parameters."""
-    fields = ('duration', 'background_duration', 'settle_duration', 'ground_truth_rate')
-
-    for key in fields:
+    """Validate experiment timing and recording parameters."""
+    for key in ('duration', 'background_duration', 'settle_duration', 'ground_truth_rate'):
         if not math.isfinite(config[key]) or config[key] <= 0:
             raise ValueError(f'Invalid {key}')
 
     if not config['objects']:
         raise ValueError('At least one object required')
 
-
-def validate_object_geometry(obj):
-    """Validate object dimensions, appearance, and trajectory endpoints."""
-    object_id = obj['id']
-    fields = [('start', 3), ('end', 3), ('size', 3), ('color', 4)]
-
-    for key, length in fields:
-        values = obj[key]
-
-        if len(values) != length or not all(math.isfinite(value) for value in values):
-            raise ValueError(f'Invalid {object_id}.{key}')
-
-    if min(obj['size']) <= 0:
-        raise ValueError(f'Invalid size for {object_id}')
-
-    if not all(0 <= value <= 1 for value in obj['color']):
-        raise ValueError(f'Invalid color for {object_id}')
-
-
-def validate_object_trajectory(obj, duration):
-    """Validate an object's speed, start delay, and trajectory."""
-    object_id = obj['id']
-    speed = obj['speed']
-    start_delay = obj.get('start_delay', 0)
-
-    if not math.isfinite(speed):
-        raise ValueError(f'Invalid speed for {object_id}')
-
-    if not math.isfinite(start_delay) or not 0 <= start_delay < duration:
-        raise ValueError(f'Invalid start delay for {object_id}')
-
-    LinearTrajectory(obj['start'], obj['end'], speed)
+    camera = config.get('camera', {})
+    if camera.get('enabled', False):
+        for key in ('rgb_rate', 'depth_rate'):
+            if not math.isfinite(camera[key]) or camera[key] <= 0:
+                raise ValueError(f'Invalid camera {key}')
 
 
 def validate_objects(config):
@@ -81,23 +65,37 @@ def validate_objects(config):
 
     for obj in config['objects']:
         object_id = obj['id']
-
         if not re.fullmatch(r'[A-Za-z0-9_-]+', object_id) or object_id in object_ids:
             raise ValueError(f'Invalid or duplicate object ID: {object_id}')
 
         object_ids.add(object_id)
+        kind = obj.get('kind', 'box')
+        if kind not in ('box', 'actor', 'forklift'):
+            raise ValueError(f'Unsupported object kind: {kind}')
 
-        validate_object_geometry(obj)
-        validate_object_trajectory(obj, config['duration'])
+        for key, length in (('start', 3), ('end', 3), ('size', 3), ('color', 4)):
+            values = obj[key]
+            if len(values) != length or not all(math.isfinite(value) for value in values):
+                raise ValueError(f'Invalid {object_id}.{key}')
+
+        if min(obj['size']) <= 0 or not all(0 <= value <= 1 for value in obj['color']):
+            raise ValueError(f'Invalid size or color for {object_id}')
+
+        delay = obj.get('start_delay', 0)
+        if not math.isfinite(obj['speed']) or not math.isfinite(delay) or not 0 <= delay < config['duration']:
+            raise ValueError(f'Invalid speed or delay for {object_id}')
+
+        if kind == 'actor' and (obj.get('animation_speed', 1) <= 0 or not math.isfinite(obj.get('animation_speed', 1))):
+            raise ValueError(f'Invalid animation speed for {object_id}')
+
+        LinearTrajectory(obj['start'], obj['end'], obj['speed'])
 
 
 def load_scenario(path):
     """Load and validate an experiment configuration."""
     config = json.loads(Path(path).read_text())
-
     validate_scenario_parameters(config)
     validate_objects(config)
-
     return config
 
 
@@ -107,18 +105,12 @@ class ObjectScenario:
     def __init__(self, world='warehouse', timeout=15000):
         self.world = world
         self.timeout = timeout
+        self.root = Path(__file__).resolve().parents[1]
 
     def _request(self, service, request_type, request):
         """Execute a Gazebo service request."""
-        command = [
-            'gz', 'service',
-            '-s', f'/world/{self.world}/{service}',
-            '--reqtype', request_type,
-            '--reptype', 'gz.msgs.Boolean',
-            '--timeout', str(self.timeout),
-            '--req', request
-        ]
-
+        command = ['gz', 'service', '-s', f'/world/{self.world}/{service}', '--reqtype', request_type,
+                   '--reptype', 'gz.msgs.Boolean', '--timeout', str(self.timeout), '--req', request]
         result = subprocess.run(command, capture_output=True, text=True, timeout=self.timeout / 1000 + 2)
 
         if result.returncode != 0 or not re.search(r'data:\s*true\b', result.stdout):
@@ -126,90 +118,103 @@ class ObjectScenario:
 
     def _pose(self, x, y, z, yaw=0.0):
         """Construct a Gazebo pose message."""
-        qz = math.sin(yaw / 2)
-        qw = math.cos(yaw / 2)
-
+        qz, qw = math.sin(yaw / 2), math.cos(yaw / 2)
         return f'position: {{x: {x}, y: {y}, z: {z}}}, orientation: {{z: {qz}, w: {qw}}}'
 
     def _create_plugin(self, plugin_config):
-        """Construct the SDF configuration for the trajectory plugin."""
+        """Construct the trajectory plugin configuration."""
         if plugin_config is None:
             return ''
 
         config_path = escape(str(Path(plugin_config).resolve()))
-
-        return f"""
+        return f'''
         <plugin filename="gz-sim-python-system-loader-system" name="gz::sim::systems::PythonSystemLoader">
             <module_name>robotics.object_trajectory_plugin</module_name>
             <config_path>{config_path}</config_path>
-        </plugin>
-        """
+        </plugin>'''
 
-    def _create_box_sdf(self, name, size, color, plugin_config):
-        """Construct the SDF model for a configurable box."""
+    def _create(self, sdf, position, yaw=0.0):
+        """Submit a complete model or actor to Gazebo."""
+        pose = self._pose(*position, yaw)
+        self._request('create', 'gz.msgs.EntityFactory', f'sdf: {json.dumps(sdf)}, pose: {{{pose}}}')
+
+    def spawn_box(self, name, position, size=(0.3, 0.3, 0.5), color=(1, 0, 0, 1), plugin_config=None):
+        """Spawn a box with optional trajectory control."""
         dimensions = ' '.join(map(str, size))
         rgba = ' '.join(map(str, color))
         plugin = self._create_plugin(plugin_config)
-
-        return f"""
+        sdf = f'''
         <sdf version="1.9">
             <model name="{escape(name)}">
                 <static>true</static>
-
                 <link name="body">
                     <collision name="collision">
-                        <geometry>
-                            <box>
-                                <size>{dimensions}</size>
-                            </box>
-                        </geometry>
+                        <geometry><box><size>{dimensions}</size></box></geometry>
                     </collision>
-
                     <visual name="visual">
-                        <geometry>
-                            <box>
-                                <size>{dimensions}</size>
-                            </box>
-                        </geometry>
-
-                        <material>
-                            <ambient>{rgba}</ambient>
-                            <diffuse>{rgba}</diffuse>
-                        </material>
+                        <geometry><box><size>{dimensions}</size></box></geometry>
+                        <material><ambient>{rgba}</ambient><diffuse>{rgba}</diffuse></material>
                     </visual>
                 </link>
-
                 {plugin}
             </model>
-        </sdf>
-        """
+        </sdf>'''
+        self._create(sdf, position)
 
-    def spawn_box(self, name, position, size=(0.3, 0.3, 0.5), color=(1, 0, 0, 1), plugin_config=None):
-        """Spawn a box with optional simulator-side trajectory control."""
-        sdf = self._create_box_sdf(name, size, color, plugin_config)
-        pose = self._pose(*position)
-        request = f'sdf: {json.dumps(sdf)}, pose: {{{pose}}}'
+    def spawn_actor(self, name, obj, plugin_config):
+        """Spawn an animated pedestrian with an externally controlled trajectory."""
+        mesh = self.root / 'assets/pedestrians/walk.dae'
+        if not mesh.is_file():
+            raise FileNotFoundError(mesh)
 
-        self._request('create', 'gz.msgs.EntityFactory', request)
+        uri = escape(str(mesh.resolve()))
+        plugin = self._create_plugin(plugin_config)
+        scale = obj.get('scale', 1.0)
+        sdf = f'''
+        <sdf version="1.9">
+            <actor name="{escape(name)}">
+                <skin><filename>{uri}</filename><scale>{scale}</scale></skin>
+                <animation name="walk">
+                    <filename>{uri}</filename><scale>{scale}</scale><interpolate_x>false</interpolate_x>
+                </animation>
+                <script><loop>true</loop><auto_start>false</auto_start></script>
+                {plugin}
+            </actor>
+        </sdf>'''
+        self._create(sdf, obj['start'])
+
+    def spawn_forklift(self, name, obj, plugin_config):
+        """Reuse the supplied forklift SDF and resolve its local mesh URI."""
+        path = self.root / 'assets/forklift/model.sdf'
+        tree = ET.parse(path)
+        model = tree.getroot().find('model')
+        model.set('name', name)
+
+        for uri in model.findall('.//mesh/uri'):
+            mesh = (path.parent / uri.text).resolve()
+            if not mesh.is_file():
+                raise FileNotFoundError(mesh)
+            uri.text = mesh.as_uri()
+
+        # retain the supplied collision geometry and visual mesh
+        model.find('link').set('name', 'body')
+        model.append(ET.fromstring(self._create_plugin(plugin_config)))
+        self._create(ET.tostring(tree.getroot(), encoding='unicode'), obj['start'], obj.get('yaw', 0.0))
+
+    def spawn_object(self, name, obj, plugin_config):
+        """Dispatch creation according to the configured object type."""
+        kind = obj.get('kind', 'box')
+        if kind == 'actor':
+            self.spawn_actor(name, obj, plugin_config)
+        elif kind == 'forklift':
+            self.spawn_forklift(name, obj, plugin_config)
+        else:
+            self.spawn_box(name, obj['start'], obj['size'], obj['color'], plugin_config)
 
     def set_pose(self, name, position, yaw=0.0):
-        """Reposition an existing object in the world."""
-        pose = self._pose(*position, yaw)
-        request = f'name: {json.dumps(name)}, {pose}'
-
-        self._request('set_pose', 'gz.msgs.Pose', request)
+        """Reposition an existing model."""
+        self._request('set_pose', 'gz.msgs.Pose', f'name: {json.dumps(name)}, {self._pose(*position, yaw)}')
 
     def remove(self, name):
-        """Remove an existing object from the world."""
-        request = f'name: {json.dumps(name)}, type: MODEL'
-
-        self._request('remove', 'gz.msgs.Entity', request)
-
-
-def write_json(path, data):
-    """Atomically publish a JSON file."""
-    path = Path(path)
-    temporary = path.with_suffix('.tmp')
-
-    temporary.write_text(json.dumps(data, indent=2))
-    temporary.replace(path)
+        """Remove a model from the simulation."""
+        self._request('remove', 'gz.msgs.Entity', f'name: {json.dumps(name)}, type: MODEL')

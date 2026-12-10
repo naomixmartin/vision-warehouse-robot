@@ -1,0 +1,54 @@
+{
+  "name": "realistic_warehouse",
+  "duration": 20.0,
+  "background_duration": 3.0,
+  "settle_duration": 1.0,
+  "ground_truth_rate": 50.0,
+  "camera": {
+    "enabled": true,
+    "rgb_rate": 15.0,
+    "depth_rate": 10.0,
+    "rgb_topic": "/oakd/rgb/preview/image_raw",
+    "depth_topic": "/oakd/rgb/preview/depth",
+    "info_topic": "/oakd/rgb/preview/camera_info"
+  },
+  "objects": [
+    {
+      "id": "pedestrian_1",
+      "kind": "actor",
+      "size": [0.6, 0.6, 1.8],
+      "color": [0.9, 0.2, 0.2, 1.0],
+      "start": [3.5, -0.65, 1.0],
+      "end": [4.65, -0.65, 1.0],
+      "speed": 0.8,
+      "start_delay": 0.0,
+      "animation_speed": 0.8,
+      "yaw_offset": 0.0,
+      "scale": 1.0
+    },
+    {
+      "id": "pedestrian_2",
+      "kind": "actor",
+      "size": [0.6, 0.6, 1.8],
+      "color": [0.2, 0.4, 0.9, 1.0],
+      "start": [3.6, 0.4, 1.0],
+      "end": [3.6, 1.5, 1.0],
+      "speed": 0.65,
+      "start_delay": 1.0,
+      "animation_speed": 0.65,
+      "yaw_offset": 0.0,
+      "scale": 1.0
+    },
+    {
+      "id": "forklift_1",
+      "kind": "forklift",
+      "size": [1.14, 3.16, 2.13],
+      "color": [0.9, 0.7, 0.2, 1.0],
+      "start": [6.0, -1.4, 0.0],
+      "end": [6.0, -0.35, 0.0],
+      "speed": 0.35,
+      "start_delay": 0.0,
+      "yaw": 0.0
+    }
+  ]
+}
