@@ -293,12 +293,12 @@ def main():
     settings.update({'gif_fps': args.fps, 'gif_speed': args.speed, 'experiment_directory': str(args.directory), 'profile': profile})
     settings_path.write_text(json.dumps(settings, indent=2) + '\n')
     if not args.tracking_only:
-        from scripts.evaluate_lidar_tracking import evaluate
-        from scripts.visualize_lidar_tracking import visualize
+        from experiments.perception.evaluate_lidar_tracking import evaluate
+        from experiments.perception.visualize_lidar_tracking import visualize
         evaluate(args.directory, profile=profile)
         visualize(args.directory, args.map, profile=profile)
         if not args.no_gif:
-            from scripts.export_lidar_tracking import export
+            from experiments.perception.export_lidar_tracking import export
             output = Path(args.directory) / profile
             if pd.read_csv(output / 'tracks.csv').empty:
                 print('Skipping GIF: no confirmed tracks')

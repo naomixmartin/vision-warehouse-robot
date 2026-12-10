@@ -8,8 +8,7 @@ import pandas as pd
 
 from robotics.static_map import StaticOccupancyMap
 from robotics.lidar_detection import compose_pose, scan_geometry, cluster_points
-from scripts.lidar_surface_test import load_recordings
-
+from experiments.perception.lidar_tracking_test import load_recordings
 
 def inspect_scan(ranges, params, pose, lidar_pose, occupancy_map, tolerance, min_points):
     """Run the existing detector's spatial stages without tracking."""

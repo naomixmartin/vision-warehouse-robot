@@ -11,8 +11,7 @@ from sklearn.cluster import DBSCAN
 
 from robotics.static_map import StaticOccupancyMap
 from robotics.lidar_detection import compose_pose, scan_geometry, cluster_points
-from scripts.lidar_surface_test import load_recordings
-
+from experiments.perception.lidar_tracking_test import load_recordings
 
 def euclidean_labels(points, epsilon):
     """Find connected components of the spatial neighborhood graph."""

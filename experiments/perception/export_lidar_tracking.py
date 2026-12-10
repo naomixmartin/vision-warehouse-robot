@@ -10,7 +10,7 @@ from matplotlib.animation import FuncAnimation, PillowWriter, FFMpegWriter, writ
 from matplotlib.patches import Circle
 from matplotlib.markers import MarkerStyle
 from matplotlib.transforms import Affine2D
-from scripts.visualize_lidar_tracking import load_data, frame_points, map_points, COLORS
+from experiments.perception.visualize_lidar_tracking import load_data, frame_points, map_points, COLORS
 
 
 class TrackingAnimation:

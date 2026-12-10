@@ -8,7 +8,7 @@ import pandas as pd
 
 from PIL import Image
 
-from scripts.camera_tracking_test import load_rgb_manifest, read_frame
+from experiments.perception.camera_tracking_test import load_rgb_manifest, read_frame
 
 
 COLORS = [(40, 220, 255), (70, 240, 80), (255, 150, 40), (240, 80, 230), (220, 220, 60), (70, 130, 255)]
