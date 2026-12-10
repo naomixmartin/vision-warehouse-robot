@@ -15,9 +15,9 @@ from robotics.static_map import StaticOccupancyMap
 COLORS = ['#2563eb', '#dc2626', '#16a34a', '#9333ea', '#d97706', '#0891b2', '#be185d']
 
 
-def load_data(directory, map_path):
+def load_data(directory, map_path, profile="lidar_tracking"):
     """Load tracking output and its corresponding reference map."""
-    output = Path(directory) / 'lidar_tracking'
+    output = Path(directory) / profile
     with np.load(output / 'observations.npz') as archive:
         observations = {key: archive[key] for key in archive.files}
     tracks = pd.read_csv(output / 'tracks.csv')
@@ -166,9 +166,9 @@ def create_replay(output, observations, tracks, detections, occupancy_map, lower
     replay.write_html(output / 'tracking_replay.html', include_plotlyjs=True)
 
 
-def visualize(directory, map_path=None):
+def visualize(directory, map_path=None, profile="lidar_tracking"):
     """Generate alignment, trajectory, and replay visualizations."""
-    output, observations, tracks, detections, occupancy_map = load_data(directory, map_path)
+    output, observations, tracks, detections, occupancy_map = load_data(directory, map_path, profile)
     lower, upper = get_limits(observations, tracks)
     plot_map_alignment(output, observations, occupancy_map)
     plot_tracks(output, observations, tracks, occupancy_map, lower, upper)
@@ -181,8 +181,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('directory')
     parser.add_argument('--map', default=None)
+    parser.add_argument('--profile', default='lidar_tracking')
     args = parser.parse_args()
-    visualize(args.directory, args.map)
+    visualize(args.directory, args.map, args.profile)
 
 
 if __name__ == '__main__':

@@ -8,6 +8,8 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation, PillowWriter, FFMpegWriter, writers
 from matplotlib.patches import Circle
+from matplotlib.markers import MarkerStyle
+from matplotlib.transforms import Affine2D
 from scripts.visualize_lidar_tracking import load_data, frame_points, map_points, COLORS
 
 
@@ -18,7 +20,6 @@ class TrackingAnimation:
         self.observations = observations
         self.motion_start = motion_start
         self.tracks = dict(tuple(tracks.groupby('frame')))
-        self.history = dict(tuple(tracks.groupby('track_id')))
         self.empty_tracks = tracks.iloc[:0]
         self.fig, self.ax = plt.subplots(figsize=(8, 5.6), dpi=110)
         self.fig.subplots_adjust(left=0.10, right=0.97, bottom=0.13, top=0.85)
@@ -39,17 +40,13 @@ class TrackingAnimation:
         self.clock = self.fig.text(0.96, 0.035, '', ha='right', fontsize=10)
         self.artists = []
 
-    def draw_track(self, row, timestamp):
-        """Draw an estimated center, velocity and recent track history."""
+    def draw_track(self, row):
+        """Draw an estimated position and track identity without velocity arrows."""
         color = COLORS[(int(row.track_id) - 1) % len(COLORS)]
         circle = Circle((row.x, row.y), 0.23, fill=False, color=color, linewidth=2, linestyle='-' if row.matched else '--')
         self.ax.add_patch(circle)
         label = self.ax.annotate(f'ID {int(row.track_id)} | {np.hypot(row.vx, row.vy):.2f} m/s', (row.x, row.y), xytext=(0, 20), textcoords='offset points', ha='center', color=color, fontsize=8, fontweight='bold')
-        arrow = self.ax.annotate('', (row.x + row.vx, row.y + row.vy), (row.x, row.y), arrowprops={'arrowstyle': '->', 'color': color, 'lw': 1.8})
-        history = self.history[row.track_id]
-        recent = history[history.timestamp.between(timestamp - 2.0, timestamp)]
-        line, = self.ax.plot(recent.x, recent.y, color=color, alpha=0.65, linewidth=1.5)
-        self.artists.extend([circle, label, arrow, line])
+        self.artists.extend([circle, label])
 
     def update(self, frame):
         """Render a single recorded scan and its associated track states."""
@@ -59,17 +56,21 @@ class TrackingAnimation:
         points, classes = frame_points(self.observations, frame)
         self.static.set_offsets(points[classes == 0])
         self.foreground.set_offsets(points[classes == 1])
-        self.robot.set_offsets(self.observations['robot_poses'][frame, :2].reshape(1, 2))
+        x, y, yaw = self.observations['robot_poses'][frame, :3]
+        self.robot.set_offsets(np.array([[x, y]]))
+        marker = MarkerStyle('^')
+        path = marker.get_path().transformed(marker.get_transform() + Affine2D().rotate(yaw - np.pi / 2))
+        self.robot.set_paths([path])
         timestamp = self.observations['timestamps'][frame]
         for row in self.tracks.get(frame, self.empty_tracks).itertuples():
-            self.draw_track(row, timestamp)
+            self.draw_track(row)
         self.clock.set_text(f'Simulation time: {timestamp - self.motion_start:.2f} s')
 
 
-def export(directory, map_path, fps, speed, mp4):
+def export(directory, map_path, fps, speed, mp4, profile="lidar_tracking"):
     """Export a time-resampled GIF and optionally an MP4."""
     directory = Path(directory)
-    output, observations, tracks, _, occupancy_map = load_data(directory, map_path)
+    output, observations, tracks, _, occupancy_map = load_data(directory, map_path, profile)
     metadata = json.loads((directory / 'metadata.json').read_text())
     if tracks.empty:
         raise ValueError('No tracks available to animate')
@@ -103,10 +104,11 @@ def main():
     parser.add_argument('--fps', type=int, default=12)
     parser.add_argument('--speed', type=float, default=2.0)
     parser.add_argument('--mp4', action='store_true')
+    parser.add_argument('--profile', default='lidar_tracking')
     args = parser.parse_args()
     if args.fps <= 0 or args.speed <= 0:
         parser.error('fps and speed must be positive')
-    export(args.directory, args.map, args.fps, args.speed, args.mp4)
+    export(args.directory, args.map, args.fps, args.speed, args.mp4, args.profile)
 
 
 if __name__ == '__main__':
