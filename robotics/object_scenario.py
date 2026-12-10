@@ -88,6 +88,11 @@ def validate_objects(config):
         if kind == 'actor' and (obj.get('animation_speed', 1) <= 0 or not math.isfinite(obj.get('animation_speed', 1))):
             raise ValueError(f'Invalid animation speed for {object_id}')
 
+        if kind == 'actor' and 'sweater_color' in obj:
+            color = obj['sweater_color']
+            if len(color) != 4 or not all(math.isfinite(value) and 0 <= value <= 1 for value in color):
+                raise ValueError(f'Invalid sweater color for {object_id}')
+
         LinearTrajectory(obj['start'], obj['end'], obj['speed'])
 
 
@@ -161,12 +166,37 @@ class ObjectScenario:
         </sdf>'''
         self._create(sdf, position)
 
-    def spawn_actor(self, name, obj, plugin_config):
-        """Spawn an animated pedestrian with an externally controlled trajectory."""
+    def actor_mesh(self, obj):
+        """Generate an optional recolored skin without modifying the original actor."""
         mesh = self.root / 'assets/pedestrians/walk.dae'
         if not mesh.is_file():
             raise FileNotFoundError(mesh)
+        color = obj.get('sweater_color')
+        if color is None:
+            return mesh
 
+        # change only the diffuse color in the sweater material
+        text = mesh.read_text()
+        effect = re.search(r'<effect\b[^>]*\bid=["\']sweater-green-effect["\'][^>]*>.*?</effect>', text, re.DOTALL)
+        if effect is None:
+            raise ValueError('Pedestrian mesh has no sweater-green-effect material')
+        diffuse = re.compile(r'(<diffuse\b[^>]*>\s*<color\b[^>]*>)[^<]+(</color>\s*</diffuse>)', re.DOTALL)
+        rgba = ' '.join(format(float(value), '.8g') for value in color)
+        updated, count = diffuse.subn(lambda match: match.group(1) + rgba + match.group(2), effect.group())
+        if count != 1:
+            raise ValueError('Expected one explicit diffuse sweater color in pedestrian mesh')
+        text = text[:effect.start()] + updated + text[effect.end():]
+        ET.fromstring(text)
+        suffix = '_'.join(str(round(float(value) * 100000000)) for value in color)
+        variant = mesh.with_name(f'walk_sweater_{suffix}.dae')
+        temporary = variant.with_suffix('.tmp')
+        temporary.write_text(text)
+        temporary.replace(variant)
+        return variant
+
+    def spawn_actor(self, name, obj, plugin_config):
+        """Spawn an animated pedestrian with an externally controlled trajectory."""
+        mesh = self.actor_mesh(obj)
         uri = escape(str(mesh.resolve()))
         plugin = self._create_plugin(plugin_config)
         scale = obj.get('scale', 1.0)

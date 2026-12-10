@@ -1,0 +1,89 @@
+{
+  "name": "pedestrian_crossing",
+  "duration": 20.0,
+  "background_duration": 3.0,
+  "settle_duration": 1.0,
+  "ground_truth_rate": 50.0,
+  "camera": {
+    "enabled": true,
+    "rgb_rate": 15.0,
+    "depth_rate": 10.0,
+    "rgb_topic": "/oakd/rgb/preview/image_raw",
+    "depth_topic": "/oakd/rgb/preview/depth",
+    "info_topic": "/oakd/rgb/preview/camera_info"
+  },
+  "objects": [
+    {
+      "id": "pedestrian_1",
+      "kind": "actor",
+      "size": [
+        0.6,
+        0.6,
+        1.8
+      ],
+      "color": [
+        0.9,
+        0.2,
+        0.2,
+        1.0
+      ],
+      "start": [
+        3.5,
+        -1.35,
+        1.0
+      ],
+      "end": [
+        3.5,
+        1.35,
+        1.0
+      ],
+      "speed": 0.65,
+      "start_delay": 0,
+      "animation_speed": 0.65,
+      "yaw_offset": 0.0,
+      "scale": 1.0,
+      "sweater_color": [
+        0.8,
+        0.08,
+        0.08,
+        1
+      ]
+    },
+    {
+      "id": "pedestrian_2",
+      "kind": "actor",
+      "size": [
+        0.6,
+        0.6,
+        1.8
+      ],
+      "color": [
+        0.9,
+        0.2,
+        0.2,
+        1.0
+      ],
+      "start": [
+        4.2,
+        1.35,
+        1.0
+      ],
+      "end": [
+        4.2,
+        -1.35,
+        1.0
+      ],
+      "speed": 0.65,
+      "start_delay": 0,
+      "animation_speed": 0.65,
+      "yaw_offset": 0.0,
+      "scale": 1.0,
+      "sweater_color": [
+        0.08,
+        0.2,
+        0.85,
+        1
+      ]
+    }
+  ]
+}
