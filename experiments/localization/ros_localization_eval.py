@@ -88,7 +88,7 @@ class LocalizationEvaluator(Node):
         self.time_tolerance = 0.05
         self.last_rpe = None
 
-        self.output_dir = Path(__file__).resolve().parents[1] / "data" / "processed" / self.pose_mode
+        self.output_dir = Path(__file__).resolve().parents[2] / "data" / "processed" / "localization" / self.pose_mode
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.csv_path = self.output_dir / "trajectory.csv"
 

@@ -34,9 +34,9 @@ class ObjectMotionTest(Node):
         self.run_id = uuid.uuid4().hex[:8]
         self.names = {obj['id']: f'tracking_{self.run_id}_{obj["id"]}' for obj in config['objects']}
         self.object_types = {obj['id']: obj.get('kind', 'box') for obj in config['objects']}
-        root = Path(__file__).resolve().parents[1]
+        root = Path(__file__).resolve().parents[2]
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        self.output_dir = root / 'data/processed/object_motion_test' / timestamp
+        self.output_dir = root / 'data/processed/perception/object_motion_test' / timestamp
         self.output_dir.mkdir(parents=True, exist_ok=False)
         self.objects_dir = self.output_dir / 'objects'
         self.objects_dir.mkdir()

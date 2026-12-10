@@ -1,6 +1,5 @@
 {
-  "directory": "data/processed/object_motion_test/20261210_000457",
-  "map": "maps/warehouse.yaml",
+  "directory": "data/processed/perception/object_motion_test/20261210_000457",  "map": "maps/warehouse.yaml",
   "map_from_odom": [
     0.0,
     0.0,

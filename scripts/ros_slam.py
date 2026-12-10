@@ -43,7 +43,8 @@ class ROSSLAM(Node):
         self.odom_tolerance = 0.1
 
         # save maps separately for each experiment
-        self.save_dir = Path(__file__).resolve().parents[1] / "data" / "processed" / self.pose_mode
+        category = "mapping" if self.pose_mode == "custom_slam" else "localization"
+        self.save_dir = Path(__file__).resolve().parents[1] / "data" / "processed" / category / self.pose_mode
         self.save_dir.mkdir(parents=True, exist_ok=True)
         self.save_interval = 30.0
         self.last_save_time = None
