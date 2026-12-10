@@ -12,8 +12,82 @@ from robotics.lidar_detection import LidarDetector, compose_pose, interpolate_po
 from robotics.multi_object_tracking import MultiObjectTracker
 
 
-DETECTION_FIELDS = ['frame', 'timestamp', 'detection_id', 'x', 'y', 'surface_x', 'surface_y', 'width', 'height', 'point_count']
+DETECTION_FIELDS = ['frame', 'timestamp', 'detection_id', 'x', 'y', 'surface_x', 'surface_y', 'width', 'height', 'point_count', 'sparse']
 TRACK_FIELDS = ['frame', 'timestamp', 'track_id', 'x', 'y', 'vx', 'vy', 'matched', 'hits', 'position_std']
+
+
+DEBUG_FIELDS = ['frame', 'timestamp', 'phase', 'track_id', 'event', 'confirmed', 'detection_id', 'pred_x', 'pred_y', 'pred_vx', 'pred_vy', 'det_x', 'det_y', 'distance_m', 'mahalanobis_squared', 'distance_ok', 'mahalanobis_ok', 'selected', 'reason', 'sparse']
+
+
+class DiagnosticTracker(MultiObjectTracker):
+    """Observe the existing tracker without changing association decisions."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.rows = []
+        self.frame = None
+        self.phase = None
+
+    def record(self, track, event, **values):
+        """Record a candidate or lifecycle event."""
+        self.rows.append({'frame': self.frame, 'timestamp': self.last_timestamp, 'phase': self.phase, 'track_id': track.id, 'event': event, 'confirmed': track.confirmed, **values})
+
+    def associate(self, detections):
+        """Record all gates and actual assignments using the original tracker."""
+        matches = super().associate(detections)
+        selected = set(matches)
+        matched_tracks = {i for i, _ in matches}
+        for i, track in enumerate(self.tracks):
+            x, y, vx, vy = track.filter.state
+            prediction = {'pred_x': x, 'pred_y': y, 'pred_vx': vx, 'pred_vy': vy}
+            distance_pass, both_pass = False, False
+            for j, detection in enumerate(detections):
+                position = detection['position']
+                distance = float(np.linalg.norm(position - track.filter.state[:2]))
+                cost = float(track.filter.mahalanobis_squared(position))
+                distance_ok = distance <= self.distance_gate
+                mahalanobis_ok = cost <= self.mahalanobis_gate
+                distance_pass |= distance_ok
+                both_pass |= distance_ok and mahalanobis_ok
+                self.record(track, 'candidate', **prediction, detection_id=j, det_x=position[0], det_y=position[1], distance_m=distance, mahalanobis_squared=cost, distance_ok=distance_ok, mahalanobis_ok=mahalanobis_ok, selected=(i, j) in selected, sparse=detection.get('sparse', False))
+            if i not in matched_tracks:
+                if not detections:
+                    reason = 'no detections in scan'
+                elif not distance_pass:
+                    reason = 'all outside distance gate'
+                elif not both_pass:
+                    reason = 'no candidate passes both gates'
+                else:
+                    reason = 'eligible candidate not assigned'
+                self.record(track, 'missed', **prediction, reason=reason)
+        return matches
+
+    def update_frame(self, detections, timestamp, frame, phase):
+        """Capture births, confirmations, and expirations during an update."""
+        self.frame, self.phase = frame, phase
+        before = {track.id: (track, track.confirmed) for track in self.tracks}
+        states = self.update(detections, timestamp)
+        after = {track.id: track for track in self.tracks}
+        for track_id in before.keys() - after.keys():
+            self.record(before[track_id][0], 'expired')
+        for track_id, track in after.items():
+            if track_id not in before:
+                self.record(track, 'created')
+            elif track.confirmed and not before[track_id][1]:
+                self.record(track, 'confirmed')
+        return states
+
+    def save(self, output):
+        """Save one diagnostic table and print the motion-phase summary."""
+        table = pd.DataFrame(self.rows, columns=DEBUG_FIELDS)
+        table.to_csv(output / 'association_debug.csv', index=False)
+        motion = table[table.phase.eq('motion')]
+        misses = motion[motion.event.eq('missed')]
+        print('Motion-phase unmatched track predictions:')
+        print(misses.groupby(['confirmed', 'reason']).size().to_string() if not misses.empty else 'None')
+        print('Motion-phase lifecycle events:')
+        print(motion[motion.event.isin(['created', 'confirmed', 'expired'])].event.value_counts().to_string())
+        print(f'Saved association diagnostics to {output / "association_debug.csv"}')
 
 
 def load_recordings(directory, max_pose_gap):
@@ -40,7 +114,7 @@ def load_recordings(directory, max_pose_gap):
 
 def detection_rows(detections, frame, timestamp):
     """Convert frame detections into a flat table for evaluation."""
-    return [[frame, timestamp, i, *detection['position'], *detection['surface'], *detection['extent'], detection['points']] for i, detection in enumerate(detections)]
+    return [[frame, timestamp, i, *detection['position'], *detection['surface'], *detection['extent'], detection['points'], detection.get('sparse', False)] for i, detection in enumerate(detections)]
 
 
 def save_background_diagnostics(output, phases, valid, foreground_counts, static_counts, unknown_counts, point_counts):
@@ -60,16 +134,17 @@ def save_background_diagnostics(output, phases, valid, foreground_counts, static
         print('Warning: many empty-scene points fall in mapped free space. Check map alignment or obstacle tolerance before interpreting tracking scores.')
 
 
-def run_tracking(directory, map_path, map_from_odom, tolerance, min_points, center_offset, max_age, max_pose_gap):
+def run_tracking(directory, map_path, map_from_odom, tolerance, min_points, center_offset, max_age, max_pose_gap, clustering="adaptive", epsilon=0.40, dbscan_min_samples=3, max_extent=1.5, profile="lidar_tracking", debug=False, distance_gate=0.65, mahalanobis_gate=9.21, measurement_std=0.12, acceleration_std=0.8, min_hits=3, tentative_age=0.2, sparse_min_hits=6):
     """Run offline map-based detection and multi-object tracking."""
     directory = Path(directory)
     map_path = Path(map_path).resolve()
-    output = directory / 'lidar_tracking'
+    output = directory / profile
     output.mkdir(parents=True, exist_ok=True)
 
     occupancy_map = StaticOccupancyMap(map_path)
-    detector = LidarDetector(occupancy_map, tolerance=tolerance, min_points=min_points, center_offset=center_offset)
-    tracker = MultiObjectTracker(max_age=max_age)
+    detector = LidarDetector(occupancy_map, tolerance=tolerance, min_points=min_points, center_offset=center_offset, max_extent=max_extent, clustering=clustering, epsilon=epsilon, dbscan_min_samples=dbscan_min_samples)
+    tracker_class = DiagnosticTracker if debug else MultiObjectTracker
+    tracker = tracker_class(max_age=max_age, distance_gate=distance_gate, mahalanobis_gate=mahalanobis_gate, measurement_std=measurement_std, acceleration_std=acceleration_std, min_hits=min_hits, tentative_age=tentative_age, sparse_min_hits=sparse_min_hits)
     ranges, timestamps, phases, odom_poses, valid, scan_params, lidar_pose = load_recordings(directory, max_pose_gap)
     if not np.any(valid):
         raise ValueError('No LiDAR scans have synchronized odometry')
@@ -92,7 +167,7 @@ def run_tracking(directory, map_path, map_from_odom, tolerance, min_points, cent
 
         start = time.perf_counter()
         detections, points, foreground, static, unknown = detector.detect(ranges[frame], scan_params, map_poses[frame], lidar_pose)
-        tracks = tracker.update(detections, float(timestamp))
+        tracks = tracker.update_frame(detections, float(timestamp), frame, phases[frame]) if debug else tracker.update(detections, float(timestamp))
         latencies.append(time.perf_counter() - start)
 
         detection_table.extend(detection_rows(detections, frame, timestamp))
@@ -119,7 +194,19 @@ def run_tracking(directory, map_path, map_from_odom, tolerance, min_points, cent
         'static_tolerance_m': tolerance,
         'min_cluster_points': min_points,
         'center_offset_m': center_offset,
+        'clustering': clustering,
+        'dbscan_epsilon_m': epsilon if clustering in ('dbscan', 'two-stage') else None,
+        'dbscan_min_samples': dbscan_min_samples if clustering in ('dbscan', 'two-stage') else None,
+        'max_cluster_extent_m': max_extent,
         'max_track_age_s': max_age,
+        'distance_gate_m': distance_gate,
+        'mahalanobis_gate_squared': mahalanobis_gate,
+        'measurement_std_m': measurement_std,
+        'acceleration_std': acceleration_std,
+        'min_hits': min_hits,
+        'sparse_min_hits': sparse_min_hits,
+        'tentative_age_s': tentative_age,
+        'debug': debug,
         'max_pose_gap_s': max_pose_gap,
         'processed_frames': int(valid.sum()),
         'skipped_frames': int((~valid).sum()),
@@ -129,6 +216,8 @@ def run_tracking(directory, map_path, map_from_odom, tolerance, min_points, cent
         'assumes_map_matches_gazebo_world': True
     }
     (output / 'tracking_settings.json').write_text(json.dumps(settings, indent=2))
+    if debug:
+        tracker.save(output)
     save_background_diagnostics(output, phases, valid, foreground_counts, static_counts, unknown_counts, point_counts)
     print(f'Processed {valid.sum()} scans; skipped {(~valid).sum()} scans without synchronized poses')
     print(f'Saved {len(detection_table)} detections and {len(track_table)} track states to {output}')
@@ -146,11 +235,49 @@ def main():
     parser.add_argument('--center-offset', type=float, default=0.10)
     parser.add_argument('--max-age', type=float, default=1.2)
     parser.add_argument('--max-pose-gap', type=float, default=0.25)
+    parser.add_argument('--clustering', choices=['adaptive', 'dbscan', 'two-stage'], default='adaptive')
+    parser.add_argument('--epsilon', type=float, default=0.40)
+    parser.add_argument('--dbscan-min-samples', type=int, default=3)
+    parser.add_argument('--max-extent', type=float, default=1.5, help='Maximum cluster diagonal in meters; 0 disables filtering')
+    parser.add_argument('--profile', default=None, help='Output subdirectory name')
+    parser.add_argument('--debug', action='store_true', help='Log association decisions in the same result directory')
+    parser.add_argument('--distance-gate', type=float, default=0.65)
+    parser.add_argument('--mahalanobis-gate', type=float, default=9.21)
+    parser.add_argument('--measurement-std', type=float, default=0.12)
+    parser.add_argument('--acceleration-std', type=float, default=0.8)
+    parser.add_argument('--min-hits', type=int, default=3)
+    parser.add_argument('--sparse-min-hits', type=int, default=6)
+    parser.add_argument('--tentative-age', type=float, default=0.2)
+    parser.add_argument('--tracking-only', action='store_true', help='Skip evaluation and visualization')
+    parser.add_argument('--no-gif', action='store_true', help='Skip GIF export')
+    parser.add_argument('--fps', type=int, default=12)
+    parser.add_argument('--speed', type=float, default=2.0)
     args = parser.parse_args()
+    if not np.isfinite(args.epsilon) or args.epsilon <= 0 or args.dbscan_min_samples < 1 or not np.isfinite(args.max_extent) or args.max_extent < 0:
+        parser.error('Invalid clustering parameters')
+    profile = args.profile or ('lidar_tracking' if args.clustering == 'adaptive' else 'lidar_tracking_' + args.clustering.replace('-', '_'))
+    if Path(profile).name != profile or profile in ('.', '..'):
+        parser.error('Profile must be a single directory name')
     if args.static_tolerance < 0 or args.min_points < 1 or args.center_offset < 0 or args.max_age <= 0 or args.max_pose_gap <= 0:
         parser.error('Invalid tracking parameters')
 
-    run_tracking(args.directory, args.map, args.map_from_odom, args.static_tolerance, args.min_points, args.center_offset, args.max_age, args.max_pose_gap)
+    positive = [args.distance_gate, args.mahalanobis_gate, args.measurement_std, args.acceleration_std, args.tentative_age, args.speed]
+    if any(not np.isfinite(value) or value <= 0 for value in positive) or args.min_hits < 1 or args.sparse_min_hits < args.min_hits or args.fps < 1:
+        parser.error('Invalid tracker or GIF parameters')
+
+    run_tracking(args.directory, args.map, args.map_from_odom, args.static_tolerance, args.min_points, args.center_offset, args.max_age, args.max_pose_gap, args.clustering, args.epsilon, args.dbscan_min_samples, args.max_extent or None, profile, args.debug, args.distance_gate, args.mahalanobis_gate, args.measurement_std, args.acceleration_std, args.min_hits, args.tentative_age, args.sparse_min_hits)
+    if not args.tracking_only:
+        from scripts.evaluate_lidar_tracking import evaluate
+        from scripts.visualize_lidar_tracking import visualize
+        evaluate(args.directory, profile=profile)
+        visualize(args.directory, args.map, profile=profile)
+        if not args.no_gif:
+            from scripts.export_lidar_tracking import export
+            output = Path(args.directory) / profile
+            if pd.read_csv(output / 'tracks.csv').empty:
+                print('Skipping GIF: no confirmed tracks')
+            else:
+                export(args.directory, args.map, args.fps, args.speed, False, profile=profile)
 
 
 if __name__ == '__main__':

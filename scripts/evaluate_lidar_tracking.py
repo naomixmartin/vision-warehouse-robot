@@ -210,10 +210,10 @@ def plot_evaluation(output, matches, visibility, objects, positions, valid, moti
     plt.close(fig)
 
 
-def evaluate(directory, gate=0.45, min_hits=3, hit_tolerance=0.06):
+def evaluate(directory, gate=0.45, min_hits=3, hit_tolerance=0.06, profile="lidar_tracking"):
     """Evaluate offline tracking without passing ground truth to the detector."""
     directory = Path(directory)
-    output = directory / 'lidar_tracking'
+    output = directory / profile
     with np.load(output / 'observations.npz') as archive:
         observations = {key: archive[key] for key in archive.files}
     tracks = pd.read_csv(output / 'tracks.csv')
@@ -243,10 +243,11 @@ def main():
     parser.add_argument('--match-gate', type=float, default=0.45)
     parser.add_argument('--min-visible-hits', type=int, default=3)
     parser.add_argument('--hit-tolerance', type=float, default=0.06)
+    parser.add_argument('--profile', default='lidar_tracking')
     args = parser.parse_args()
     if args.match_gate <= 0 or args.min_visible_hits < 1 or args.hit_tolerance <= 0:
         parser.error('Invalid evaluation parameters')
-    evaluate(args.directory, args.match_gate, args.min_visible_hits, args.hit_tolerance)
+    evaluate(args.directory, args.match_gate, args.min_visible_hits, args.hit_tolerance, args.profile)
 
 
 if __name__ == '__main__':
