@@ -74,32 +74,68 @@ def cluster_points(points, indices, distances, beam_count, angle_increment, min_
     return [points[group] for group in groups if len(group) >= min_points]
 
 
+def dbscan_clusters(points, epsilon=0.40, min_samples=3, min_points=3):
+    """Cluster foreground points by spatial density in map coordinates."""
+    if not len(points):
+        return []
+    from sklearn.cluster import DBSCAN
+    labels = DBSCAN(eps=epsilon, min_samples=min_samples).fit_predict(points)
+    return [points[labels == label] for label in np.unique(labels) if label >= 0 and np.count_nonzero(labels == label) >= min_points]
+
+
+def two_stage_clusters(points, epsilon, min_samples, min_points):
+    """Preserve primary DBSCAN clusters and recover pairs from unused points."""
+    if not len(points):
+        return []
+    from sklearn.cluster import DBSCAN
+    labels = DBSCAN(eps=epsilon, min_samples=min_samples).fit_predict(points)
+    used = np.zeros(len(points), dtype=bool)
+    groups = []
+    for label in np.unique(labels):
+        mask = labels == label
+        if label >= 0 and mask.sum() >= min_points:
+            groups.append((points[mask], False))
+            used |= mask
+    groups.extend((cluster, True) for cluster in dbscan_clusters(points[~used], epsilon, 2, 2))
+    return groups
+
+
 class LidarDetector:
     """Detect unexpected clusters in a static occupancy map."""
 
-    def __init__(self, occupancy_map, tolerance=0.12, min_points=3, center_offset=0.10, max_extent=1.5):
+    def __init__(self, occupancy_map, tolerance=0.12, min_points=3, center_offset=0.10, max_extent=1.5, clustering="adaptive", epsilon=0.40, dbscan_min_samples=3):
         self.map = occupancy_map
         self.tolerance = tolerance
         self.min_points = min_points
         self.center_offset = center_offset
         self.max_extent = max_extent
+        self.clustering = clustering
+        self.epsilon = epsilon
+        self.dbscan_min_samples = dbscan_min_samples
+        if clustering not in ("adaptive", "dbscan", "two-stage"):
+            raise ValueError("Unknown clustering method")
 
     def detect(self, ranges, scan_params, robot_pose, lidar_pose):
         """Return detections and point classifications for a single scan."""
         points, indices, distances, sensor_pose = scan_geometry(ranges, scan_params, robot_pose, lidar_pose)
         foreground, static, unknown = self.map.classify(points, self.tolerance)
-        clusters = cluster_points(points[foreground], indices[foreground], distances[foreground], len(ranges), scan_params['angle_increment'], min_points=self.min_points)
+        if self.clustering == "two-stage":
+            clusters = two_stage_clusters(points[foreground], self.epsilon, self.dbscan_min_samples, self.min_points)
+        elif self.clustering == "dbscan":
+            clusters = [(cluster, False) for cluster in dbscan_clusters(points[foreground], self.epsilon, self.dbscan_min_samples, self.min_points)]
+        else:
+            clusters = [(cluster, False) for cluster in cluster_points(points[foreground], indices[foreground], distances[foreground], len(ranges), scan_params['angle_increment'], min_points=self.min_points)]
         detections = []
 
-        for cluster in clusters:
+        for cluster, sparse in clusters:
             extent = np.ptp(cluster, axis=0)
-            if np.linalg.norm(extent) > self.max_extent:
+            if self.max_extent is not None and np.linalg.norm(extent) > self.max_extent:
                 continue
 
             surface = cluster.mean(axis=0)
             direction = surface - sensor_pose[:2]
             distance = np.linalg.norm(direction)
             center = surface + self.center_offset * direction / max(distance, 1e-9)
-            detections.append({'position': center, 'surface': surface, 'extent': extent, 'points': len(cluster)})
+            detections.append({'position': center, 'surface': surface, 'extent': extent, 'points': len(cluster), 'sparse': sparse})
 
         return detections, points, foreground, static, unknown

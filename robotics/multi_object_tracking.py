@@ -25,6 +25,7 @@ class Track:
         self.hits = 1
         self.consecutive_hits = 1
         self.confirmed = min_hits <= 1
+        self.required_hits = min_hits
         self.matched = True
 
     def update(self, detection, timestamp, min_hits):
@@ -33,7 +34,7 @@ class Track:
         self.last_seen = timestamp
         self.hits += 1
         self.consecutive_hits += 1
-        self.confirmed = self.confirmed or self.consecutive_hits >= min_hits
+        self.confirmed = self.confirmed or self.consecutive_hits >= max(min_hits, self.required_hits)
         self.matched = True
 
     def snapshot(self):
@@ -45,8 +46,9 @@ class Track:
 class MultiObjectTracker:
     """Associate detections and manage independent constant-velocity tracks."""
 
-    def __init__(self, min_hits=3, max_age=1.2, tentative_age=0.2, distance_gate=0.65, mahalanobis_gate=9.21, measurement_std=0.12, acceleration_std=0.8):
+    def __init__(self, min_hits=3, max_age=1.2, tentative_age=0.2, distance_gate=0.65, mahalanobis_gate=9.21, measurement_std=0.12, acceleration_std=0.8, sparse_min_hits=6):
         self.min_hits = min_hits
+        self.sparse_min_hits = max(min_hits, sparse_min_hits)
         self.max_age = max_age
         self.tentative_age = tentative_age
         self.distance_gate = distance_gate
@@ -69,7 +71,23 @@ class MultiObjectTracker:
                 cost[i, j] = track.filter.mahalanobis_squared(position)
                 allowed[i, j] = distance <= self.distance_gate and cost[i, j] <= self.mahalanobis_gate
 
-        return gated_assignment(cost, allowed)
+        sparse = np.array([detection.get('sparse', False) for detection in detections], dtype=bool)
+        if not sparse.any():
+            return gated_assignment(cost, allowed)
+
+        # reliable observations get first choice; sparse observations only fill gaps
+        matches = []
+        remaining_tracks = list(range(len(self.tracks)))
+        for columns, confirmed_only in ((np.flatnonzero(~sparse), False), (np.flatnonzero(sparse), True), (np.flatnonzero(sparse), False)):
+            rows = [i for i in remaining_tracks if not confirmed_only or self.tracks[i].confirmed]
+            used = {j for _, j in matches}
+            columns = [int(j) for j in columns if j not in used]
+            selection = np.ix_(rows, columns)
+            new_matches = [(rows[i], columns[j]) for i, j in gated_assignment(cost[selection], allowed[selection])]
+            matches.extend(new_matches)
+            matched = {i for i, _ in new_matches}
+            remaining_tracks = [i for i in remaining_tracks if i not in matched]
+        return matches
 
     def update(self, detections, timestamp):
         """Predict, associate, update, and return confirmed tracks."""
@@ -89,7 +107,7 @@ class MultiObjectTracker:
         matched_detections = {j for _, j in matches}
 
         for i, j in matches:
-            self.tracks[i].update(detections[j], timestamp, self.min_hits)
+            self.tracks[i].update(detections[j], timestamp, self.sparse_min_hits if detections[j].get('sparse', False) else self.min_hits)
 
         for i, track in enumerate(self.tracks):
             if i not in matched_tracks:
@@ -98,7 +116,7 @@ class MultiObjectTracker:
         for j, detection in enumerate(detections):
             if j in matched_detections:
                 continue
-            self.tracks.append(Track(self.next_id, detection, timestamp, self.measurement_std, self.acceleration_std, self.min_hits))
+            self.tracks.append(Track(self.next_id, detection, timestamp, self.measurement_std, self.acceleration_std, self.sparse_min_hits if detection.get('sparse', False) else self.min_hits))
             self.next_id += 1
 
         return [track.snapshot() for track in self.tracks if track.confirmed]
