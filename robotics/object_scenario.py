@@ -171,23 +171,37 @@ class ObjectScenario:
         mesh = self.root / 'assets/pedestrians/walk.dae'
         if not mesh.is_file():
             raise FileNotFoundError(mesh)
+
         color = obj.get('sweater_color')
         if color is None:
             return mesh
 
-        # change only the diffuse color in the sweater material
         text = mesh.read_text()
+        suffix = '_'.join(str(round(float(value) * 100000000)) for value in color)
+        rgba = ' '.join(format(float(value), '.8g') for value in color)
+
+        # locate the original sweater material
         effect = re.search(r'<effect\b[^>]*\bid=["\']sweater-green-effect["\'][^>]*>.*?</effect>', text, re.DOTALL)
         if effect is None:
             raise ValueError('Pedestrian mesh has no sweater-green-effect material')
-        diffuse = re.compile(r'(<diffuse\b[^>]*>\s*<color\b[^>]*>)[^<]+(</color>\s*</diffuse>)', re.DOTALL)
-        rgba = ' '.join(format(float(value), '.8g') for value in color)
-        updated, count = diffuse.subn(lambda match: match.group(1) + rgba + match.group(2), effect.group())
-        if count != 1:
-            raise ValueError('Expected one explicit diffuse sweater color in pedestrian mesh')
+
+        # update ambient and diffuse colors
+        updated = effect.group()
+        for property_name in ('ambient', 'diffuse'):
+            pattern = re.compile(rf'(<{property_name}\b[^>]*>\s*<color\b[^>]*>)[^<]+(</color>\s*</{property_name}>)',
+                                 re.DOTALL)
+            updated, count = pattern.subn(lambda match: match.group(1) + rgba + match.group(2), updated)
+            if count != 1:
+                raise ValueError(f'Expected one sweater {property_name} color')
+
         text = text[:effect.start()] + updated + text[effect.end():]
+
+        # give each variant unique material identifiers
+        text = text.replace('sweater-green-effect', f'sweater-{suffix}-effect')
+        text = text.replace('sweater-green-material', f'sweater-{suffix}-material')
+
         ET.fromstring(text)
-        suffix = '_'.join(str(round(float(value) * 100000000)) for value in color)
+
         variant = mesh.with_name(f'walk_sweater_{suffix}.dae')
         temporary = variant.with_suffix('.tmp')
         temporary.write_text(text)
