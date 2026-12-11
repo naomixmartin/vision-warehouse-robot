@@ -142,7 +142,10 @@ class DepthCameraTracker(MultiObjectTracker):
 
     def associate(self, detections):
         """Preserve the exact assignment to each cluster for visualization."""
-        matches = super().associate(detections)
+        return self.record_matches(detections, super().associate(detections))
+
+    def record_matches(self, detections, matches):
+        """Record assignments and the IDs of newly created tracks."""
         self.current_detections = {self.tracks[i].id: detections[j] for i, j in matches}
         used = {j for _, j in matches}
         new_detections = [detection for j, detection in enumerate(detections) if j not in used]
@@ -162,3 +165,125 @@ class DepthCameraTracker(MultiObjectTracker):
             detection = self.last_detections[state['track_id']]
             snapshots.append({'track_id': state['track_id'], 'x_m': state['x'], 'z_m': state['y'], 'vx_mps': state['vx'], 'vz_mps': state['vy'], 'matched': state['matched'], 'hits': state['hits'], 'position_std_m': state['position_std'], 'cluster_id': detection['label'] if state['matched'] else -1, 'observed_x_m': float(detection['xyz'][0]), 'observed_y_m': float(detection['xyz'][1]), 'observed_z_m': float(detection['xyz'][2]), 'x': int(detection['bbox'][0]), 'y': int(detection['bbox'][1]), 'width': int(detection['bbox'][2]), 'height': int(detection['bbox'][3])})
         return snapshots
+
+
+
+def cluster_histogram(hsv, u, v, bins=(18, 8)):
+    """Return a normalized HSV hue-saturation histogram of cluster pixels."""
+    pixels = hsv[v, u].copy()
+    if not len(pixels):
+        return None
+    # hue is unreliable for nearly achromatic pixels
+    pixels[pixels[:, 1] < 32, 0] = 0
+    histogram, _, _ = np.histogram2d(pixels[:, 0], pixels[:, 1], bins=bins, range=((0, 180), (0, 256)))
+    return histogram.ravel() / histogram.sum()
+
+
+def appearance_distance(first, second):
+    """Measure Bhattacharyya distance between normalized histograms."""
+    if first is None or second is None:
+        return None
+    return float(np.sqrt(np.clip(1.0 - np.sqrt(first * second).sum(), 0.0, 1.0)))
+
+
+class AppearanceDepthTracker(DepthCameraTracker):
+    """Extend metric tracking with color association and lost-track recovery."""
+
+    def __init__(self, appearance_weight=0.5, appearance_gate=0.65, reid_gate=0.35, reid_margin=0.12, reid_age=5.0, reid_speed=1.5, **kwargs):
+        super().__init__(**kwargs)
+        if not 0 <= appearance_weight <= 1 or not 0 < reid_gate <= appearance_gate <= 1 or min(reid_margin, reid_age, reid_speed) <= 0:
+            raise ValueError('Invalid appearance parameters')
+        self.appearance_weight = appearance_weight
+        self.appearance_gate = appearance_gate
+        self.reid_gate = reid_gate
+        self.reid_margin = reid_margin
+        self.reid_age = reid_age
+        self.reid_speed = reid_speed
+        self.histograms = {}
+        self.last_positions = {}
+        self.lost = {}
+        self.reidentifications = 0
+        self.reid_diagnostics = []
+
+    def associate(self, detections):
+        """Use motion first, then recover unmatched identities with distinctive appearance."""
+        cost = np.zeros((len(self.tracks), len(detections)))
+        allowed = np.zeros(cost.shape, dtype=bool)
+        for i, track in enumerate(self.tracks):
+            for j, detection in enumerate(detections):
+                position = detection['position']
+                distance = np.linalg.norm(position - track.filter.state[:2])
+                innovation = track.filter.mahalanobis_squared(position)
+                appearance = appearance_distance(self.histograms.get(track.id), detection.get('appearance'))
+                cost[i, j] = innovation / self.mahalanobis_gate if appearance is None else (1 - self.appearance_weight) * innovation / self.mahalanobis_gate + self.appearance_weight * appearance
+                allowed[i, j] = distance <= self.distance_gate and innovation <= self.mahalanobis_gate and (appearance is None or appearance <= self.appearance_gate)
+        matches = gated_assignment(cost, allowed)
+        used_tracks = {i for i, _ in matches}
+        used_detections = {j for _, j in matches}
+        # recently missed active tracks can also fail their motion gate after a turn
+        candidates = [(i, track) for i, track in enumerate(self.tracks) if i not in used_tracks and track.confirmed and self.last_timestamp - track.last_seen >= 0.25]
+        candidates += [(None, track) for track in self.lost.values()]
+        remaining = [j for j in range(len(detections)) if j not in used_detections]
+        recovery_cost = np.zeros((len(candidates), len(remaining)))
+        recovery_allowed = np.zeros(recovery_cost.shape, dtype=bool)
+        for i, (_, track) in enumerate(candidates):
+            gap = self.last_timestamp - track.last_seen
+            previous = self.last_positions.get(track.id)
+            for column, j in enumerate(remaining):
+                detection = detections[j]
+                histogram = detection.get('appearance')
+                distance = appearance_distance(self.histograms.get(track.id), histogram)
+                displacement = float(np.linalg.norm(detection['position'] - previous)) if previous is not None else None
+                limit = self.distance_gate + self.reid_speed * gap
+                others = [appearance_distance(other, histogram) for key, other in self.histograms.items() if key != track.id]
+                nearest = min((other for other in others if other is not None), default=None)
+                reason = 'eligible'
+                if previous is None or gap > self.reid_age:
+                    reason = 'expired_or_missing_position'
+                elif distance is None:
+                    reason = 'missing_histogram'
+                elif distance > self.reid_gate:
+                    reason = 'color_gate'
+                elif displacement > limit:
+                    reason = 'spatial_gate'
+                elif nearest is not None and nearest < distance + self.reid_margin:
+                    reason = 'ambiguous_color'
+                self.reid_diagnostics.append({'timestamp': self.last_timestamp, 'track_id': track.id, 'cluster_id': detection['label'], 'gap_s': gap, 'color_distance': distance, 'nearest_other_color_distance': nearest, 'displacement_m': displacement, 'spatial_limit_m': limit, 'reason': reason})
+                if reason == 'eligible':
+                    recovery_cost[i, column] = distance
+                    recovery_allowed[i, column] = True
+        for i, column in gated_assignment(recovery_cost, recovery_allowed):
+            index, track = candidates[i]
+            j = remaining[column]
+            if index is None:
+                index = len(self.tracks)
+                self.tracks.append(track)
+                self.lost.pop(track.id, None)
+            # old velocity is unreliable after an extended absence
+            track.filter = ConstantVelocityKalmanFilter(detections[j]['position'], self.measurement_std, self.acceleration_std)
+            matches.append((index, j))
+            self.reidentifications += 1
+            self.reid_diagnostics.append({'timestamp': self.last_timestamp, 'track_id': track.id, 'cluster_id': detections[j]['label'], 'reason': 'recovered'})
+        return self.record_matches(detections, matches)
+
+    def update(self, detections, timestamp):
+        """Retain only confirmed expired identities and update observed appearance."""
+        for track in self.tracks:
+            if track.confirmed and timestamp - track.last_seen > self.max_age and track.id in self.histograms:
+                self.lost[track.id] = track
+        for key, track in self.lost.items():
+            if timestamp - track.last_seen > self.reid_age:
+                self.reid_diagnostics.append({'timestamp': timestamp, 'track_id': key, 'gap_s': timestamp - track.last_seen, 'reason': 'identity_expired'})
+        self.lost = {key: track for key, track in self.lost.items() if timestamp - track.last_seen <= self.reid_age}
+        valid_ids = {track.id for track in self.tracks if timestamp - track.last_seen <= (self.max_age if track.confirmed else self.tentative_age)} | set(self.lost)
+        self.histograms = {key: value for key, value in self.histograms.items() if key in valid_ids}
+        self.last_positions = {key: value for key, value in self.last_positions.items() if key in valid_ids}
+        states = super().update(detections, timestamp)
+        for key, detection in self.current_detections.items():
+            histogram = detection.get('appearance')
+            if histogram is None:
+                continue
+            old = self.histograms.get(key)
+            self.histograms[key] = histogram.copy() if old is None else 0.8 * old + 0.2 * histogram
+            self.last_positions[key] = detection['position'].copy()
+        return states
