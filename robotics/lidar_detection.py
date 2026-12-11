@@ -100,10 +100,38 @@ def two_stage_clusters(points, epsilon, min_samples, min_points):
     return groups
 
 
+def blocked_rays(occupancy_map, origin, points, tolerance):
+    """Identify returns with an occupied map cell strictly before the endpoint."""
+    blocked = np.zeros(len(points), dtype=bool)
+    if not len(points):
+        return blocked
+
+    # only trust ray tests when the sensor origin is in known free space
+    rows, cols, inside = occupancy_map.world_to_grid(np.asarray(origin).reshape(1, 2))
+    if not inside[0] or not occupancy_map.free[rows[0], cols[0]]:
+        return blocked
+
+    vectors = points - origin
+    distances = np.linalg.norm(vectors, axis=1)
+    step = occupancy_map.resolution / 2
+    limits = np.maximum(distances - tolerance, 0.0)
+    samples = np.arange(step, limits.max(), step)
+    if not len(samples):
+        return blocked
+
+    # sample rays at half-cell spacing, stopping before the endpoint tolerance
+    directions = vectors / np.maximum(distances[:, None], 1e-9)
+    positions = origin + directions[:, None, :] * samples[None, :, None]
+    rows, cols, inside = occupancy_map.world_to_grid(positions.reshape(-1, 2))
+    occupied = np.zeros(len(rows), dtype=bool)
+    occupied[inside] = occupancy_map.occupied[rows[inside], cols[inside]]
+    return np.any(occupied.reshape(len(points), -1) & (samples[None, :] < limits[:, None]), axis=1)
+
+
 class LidarDetector:
     """Detect unexpected clusters in a static occupancy map."""
 
-    def __init__(self, occupancy_map, tolerance=0.12, min_points=3, center_offset=0.10, max_extent=1.5, clustering="adaptive", epsilon=0.40, dbscan_min_samples=3):
+    def __init__(self, occupancy_map, tolerance=0.12, min_points=3, center_offset=0.10, max_extent=1.5, clustering="adaptive", epsilon=0.40, dbscan_min_samples=3, ray_filter=False):
         self.map = occupancy_map
         self.tolerance = tolerance
         self.min_points = min_points
@@ -112,6 +140,8 @@ class LidarDetector:
         self.clustering = clustering
         self.epsilon = epsilon
         self.dbscan_min_samples = dbscan_min_samples
+        self.ray_filter = ray_filter
+        self.last_ray_rejected = np.empty(0, dtype=bool)
         if clustering not in ("adaptive", "dbscan", "two-stage"):
             raise ValueError("Unknown clustering method")
 
@@ -119,6 +149,11 @@ class LidarDetector:
         """Return detections and point classifications for a single scan."""
         points, indices, distances, sensor_pose = scan_geometry(ranges, scan_params, robot_pose, lidar_pose)
         foreground, static, unknown = self.map.classify(points, self.tolerance)
+        self.last_ray_rejected = np.zeros(len(points), dtype=bool)
+        if self.ray_filter:
+            self.last_ray_rejected[foreground] = blocked_rays(self.map, sensor_pose[:2], points[foreground], self.tolerance)
+            foreground &= ~self.last_ray_rejected
+            unknown |= self.last_ray_rejected
         if self.clustering == "two-stage":
             clusters = two_stage_clusters(points[foreground], self.epsilon, self.dbscan_min_samples, self.min_points)
         elif self.clustering == "dbscan":

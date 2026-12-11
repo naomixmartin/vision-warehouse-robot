@@ -118,7 +118,7 @@ def detection_rows(detections, frame, timestamp):
     return [[frame, timestamp, i, *detection['position'], *detection['surface'], *detection['extent'], detection['points'], detection.get('sparse', False)] for i, detection in enumerate(detections)]
 
 
-def save_background_diagnostics(output, phases, valid, foreground_counts, static_counts, unknown_counts, point_counts):
+def save_background_diagnostics(output, phases, valid, foreground_counts, static_counts, unknown_counts, point_counts, rejected_counts):
     """Measure how closely the reference map matches empty-scene scans."""
     mask = valid & (phases == 'background')
     total = int(point_counts[mask].sum())
@@ -127,7 +127,10 @@ def save_background_diagnostics(output, phases, valid, foreground_counts, static
         'valid_background_returns': total,
         'static_fraction': float(static_counts[mask].sum() / total) if total else None,
         'foreground_fraction': float(foreground_counts[mask].sum() / total) if total else None,
-        'unknown_fraction': float(unknown_counts[mask].sum() / total) if total else None
+        'unknown_fraction': float((unknown_counts[mask] - rejected_counts[mask]).sum() / total) if total else None,
+        'ray_rejected_fraction': float(rejected_counts[mask].sum() / total) if total else None,
+        'ray_rejected_background_returns': int(rejected_counts[mask].sum()),
+        'ray_rejected_motion_returns': int(rejected_counts[valid & (phases == 'motion')].sum())
     }
     (output / 'map_alignment.json').write_text(json.dumps(metrics, indent=2))
     print('Map alignment diagnostics:', json.dumps(metrics, indent=2))
@@ -135,7 +138,7 @@ def save_background_diagnostics(output, phases, valid, foreground_counts, static
         print('Warning: many empty-scene points fall in mapped free space. Check map alignment or obstacle tolerance before interpreting tracking scores.')
 
 
-def run_tracking(directory, map_path, map_from_odom, tolerance, min_points, center_offset, max_age, max_pose_gap, clustering="adaptive", epsilon=0.40, dbscan_min_samples=3, max_extent=1.5, profile="lidar_tracking", debug=False, distance_gate=0.65, mahalanobis_gate=9.21, measurement_std=0.12, acceleration_std=0.8, min_hits=3, tentative_age=0.2, sparse_min_hits=6):
+def run_tracking(directory, map_path, map_from_odom, tolerance, min_points, center_offset, max_age, max_pose_gap, clustering="adaptive", epsilon=0.40, dbscan_min_samples=3, max_extent=1.5, profile="lidar_tracking", debug=False, distance_gate=0.65, mahalanobis_gate=9.21, measurement_std=0.12, acceleration_std=0.8, min_hits=3, tentative_age=0.2, sparse_min_hits=6, ray_filter=False):
     """Run offline map-based detection and multi-object tracking."""
     directory = Path(directory)
     map_path = Path(map_path).resolve()
@@ -143,7 +146,7 @@ def run_tracking(directory, map_path, map_from_odom, tolerance, min_points, cent
     output.mkdir(parents=True, exist_ok=True)
 
     occupancy_map = StaticOccupancyMap(map_path)
-    detector = LidarDetector(occupancy_map, tolerance=tolerance, min_points=min_points, center_offset=center_offset, max_extent=max_extent, clustering=clustering, epsilon=epsilon, dbscan_min_samples=dbscan_min_samples)
+    detector = LidarDetector(occupancy_map, tolerance=tolerance, min_points=min_points, center_offset=center_offset, max_extent=max_extent, clustering=clustering, epsilon=epsilon, dbscan_min_samples=dbscan_min_samples, ray_filter=ray_filter)
     tracker_class = DiagnosticTracker if debug else MultiObjectTracker
     tracker = tracker_class(max_age=max_age, distance_gate=distance_gate, mahalanobis_gate=mahalanobis_gate, measurement_std=measurement_std, acceleration_std=acceleration_std, min_hits=min_hits, tentative_age=tentative_age, sparse_min_hits=sparse_min_hits)
     ranges, timestamps, phases, odom_poses, valid, scan_params, lidar_pose = load_recordings(directory, max_pose_gap)
@@ -159,6 +162,7 @@ def run_tracking(directory, map_path, map_from_odom, tolerance, min_points, cent
     foreground_counts = np.zeros_like(point_counts)
     static_counts = np.zeros_like(point_counts)
     unknown_counts = np.zeros_like(point_counts)
+    rejected_counts = np.zeros_like(point_counts)
     latencies = []
 
     for frame, timestamp in enumerate(timestamps):
@@ -176,6 +180,7 @@ def run_tracking(directory, map_path, map_from_odom, tolerance, min_points, cent
         classes = np.full(len(points), -1, dtype=np.int8)
         classes[static] = 0
         classes[foreground] = 1
+        classes[detector.last_ray_rejected] = -2
         all_points.append(points.astype(np.float32))
         all_classes.append(classes)
         offsets.append(offsets[-1] + len(points))
@@ -184,6 +189,7 @@ def run_tracking(directory, map_path, map_from_odom, tolerance, min_points, cent
         foreground_counts[frame] = foreground.sum()
         static_counts[frame] = static.sum()
         unknown_counts[frame] = unknown.sum()
+        rejected_counts[frame] = detector.last_ray_rejected.sum()
 
     pd.DataFrame(detection_table, columns=DETECTION_FIELDS).to_csv(output / 'detections.csv', index=False)
     pd.DataFrame(track_table, columns=TRACK_FIELDS).to_csv(output / 'tracks.csv', index=False)
@@ -193,6 +199,7 @@ def run_tracking(directory, map_path, map_from_odom, tolerance, min_points, cent
         'map_path': str(map_path),
         'map_from_odom': list(map_from_odom),
         'static_tolerance_m': tolerance,
+        'ray_filter': ray_filter,
         'min_cluster_points': min_points,
         'center_offset_m': center_offset,
         'clustering': clustering,
@@ -219,7 +226,7 @@ def run_tracking(directory, map_path, map_from_odom, tolerance, min_points, cent
     (output / 'tracking_settings.json').write_text(json.dumps(settings, indent=2))
     if debug:
         tracker.save(output)
-    save_background_diagnostics(output, phases, valid, foreground_counts, static_counts, unknown_counts, point_counts)
+    save_background_diagnostics(output, phases, valid, foreground_counts, static_counts, unknown_counts, point_counts, rejected_counts)
     print(f'Processed {valid.sum()} scans; skipped {(~valid).sum()} scans without synchronized poses')
     print(f'Saved {len(detection_table)} detections and {len(track_table)} track states to {output}')
     print(f'Mean processing time: {settings["mean_processing_ms"]:.2f} ms/scan')
@@ -233,6 +240,7 @@ def main():
     parser.add_argument('--publish-results', type=Path, help='Copy final GIF, settings and metrics to this directory')
     parser.add_argument('--map', default='maps/warehouse.yaml')
     parser.add_argument('--map-from-odom', nargs=3, type=float, default=[0.0, 0.0, 0.0], metavar=('X', 'Y', 'YAW'))
+    parser.add_argument('--ray-filter', action='store_true', help='Reject foreground returns behind occupied map cells')
     parser.add_argument('--static-tolerance', type=float, default=0.12)
     parser.add_argument('--min-points', type=int, default=3)
     parser.add_argument('--center-offset', type=float, default=0.10)
@@ -286,7 +294,7 @@ def main():
     if any(not np.isfinite(value) or value <= 0 for value in positive) or args.min_hits < 1 or args.sparse_min_hits < args.min_hits or args.fps < 1:
         parser.error('Invalid tracker or GIF parameters')
 
-    run_tracking(args.directory, args.map, args.map_from_odom, args.static_tolerance, args.min_points, args.center_offset, args.max_age, args.max_pose_gap, args.clustering, args.epsilon, args.dbscan_min_samples, args.max_extent or None, profile, args.debug, args.distance_gate, args.mahalanobis_gate, args.measurement_std, args.acceleration_std, args.min_hits, args.tentative_age, args.sparse_min_hits)
+    run_tracking(args.directory, args.map, args.map_from_odom, args.static_tolerance, args.min_points, args.center_offset, args.max_age, args.max_pose_gap, args.clustering, args.epsilon, args.dbscan_min_samples, args.max_extent or None, profile, args.debug, args.distance_gate, args.mahalanobis_gate, args.measurement_std, args.acceleration_std, args.min_hits, args.tentative_age, args.sparse_min_hits, args.ray_filter)
     output = Path(args.directory) / profile
     settings_path = output / 'tracking_settings.json'
     settings = json.loads(settings_path.read_text())
