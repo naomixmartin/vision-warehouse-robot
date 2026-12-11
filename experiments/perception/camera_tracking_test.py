@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from robotics.camera_detection import CameraDetector, DepthClusterDetector
-from robotics.camera_tracking import CameraTracker, DepthCameraTracker
+from robotics.camera_tracking import CameraTracker, DepthCameraTracker, AppearanceDepthTracker, cluster_histogram
 
 
 DETECTION_FIELDS = ['frame', 'timestamp', 'detection_id', 'x', 'y', 'width', 'height', 'area']
@@ -177,6 +177,8 @@ def run_diagnostics(directory, min_area_fraction, variance_threshold, profile, f
         pd.DataFrame(track_rows, columns=fields).to_csv(output / 'depth_tracks.csv', index=False)
         pd.DataFrame(frame_counts).to_csv(output / 'depth_track_counts.csv', index=False)
         stats = {'coordinate_frame': 'camera_optical_XZ', 'confirmed_track_ids': sorted({track['track_id'] for track in track_rows}), 'confirmed_track_observations': len(track_rows), 'matched_observations': sum(track['matched'] for track in track_rows), 'processed_frames': len(frame_counts), 'mean_tracking_ms': float(np.mean(tracking_times)), 'ground_truth_used': False}
+        if args.appearance:
+            stats['appearance_reidentifications'] = tracker.reidentifications
         (output / 'depth_tracking_stats.json').write_text(json.dumps(stats, indent=2))
         print(json.dumps(stats, indent=2))
     print(counts.to_string())
@@ -282,7 +284,9 @@ def run_depth_diagnostics(args, profile, options):
     rgb_times = rgb_motion.timestamp.to_numpy()
     rows, clusters, images = [], [], []
     track_rows, tracking_times, frame_counts = [], [], []
-    tracker = DepthCameraTracker(max_age=args.max_age, min_hits=args.depth_min_hits, tentative_age=args.depth_tentative_age, distance_gate=args.depth_distance_gate, mahalanobis_gate=args.depth_mahalanobis_gate, measurement_std=args.depth_measurement_std, acceleration_std=args.depth_acceleration_std) if args.depth_tracking else None
+    tracker_class = AppearanceDepthTracker if args.appearance else DepthCameraTracker
+    appearance_options = {key: getattr(args, key) for key in ('appearance_weight', 'appearance_gate', 'reid_gate', 'reid_margin', 'reid_age', 'reid_speed')} if args.appearance else {}
+    tracker = tracker_class(max_age=args.max_age, min_hits=args.depth_min_hits, tentative_age=args.depth_tentative_age, distance_gate=args.depth_distance_gate, mahalanobis_gate=args.depth_mahalanobis_gate, measurement_std=args.depth_measurement_std, acceleration_std=args.depth_acceleration_std, **appearance_options) if args.depth_tracking else None
     start = float(motion.timestamp.iloc[0])
     next_time = start
     skipped = 0
@@ -305,7 +309,11 @@ def run_depth_diagnostics(args, profile, options):
             t = time.perf_counter()
             detections, labels = detector.cluster(points, u, v, epsilon)
             rows.append({'timestamp': row.timestamp, 'rgb_frame': int(rgb_row.frame), 'sync_gap_s': gap, 'epsilon_m': epsilon, 'foreground_pixels': int(mask.sum()), 'sampled_points': len(points), 'cluster_count': len(detections), 'retained_points': int((labels >= 0).sum()), 'clustering_ms': (time.perf_counter() - t) * 1000})
+            hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV) if args.appearance else None
             for detection in detections:
+                if hsv is not None:
+                    selected = labels == detection['label']
+                    detection['appearance'] = cluster_histogram(hsv, u[selected], v[selected])
                 clusters.append([row.timestamp, epsilon, detection['label'], *detection['xyz'], *detection['bbox'], detection['point_count']])
             results.append((epsilon, detections, labels))
         if tracker is not None:
@@ -334,6 +342,12 @@ def run_depth_diagnostics(args, profile, options):
         pd.DataFrame(track_rows, columns=fields).to_csv(output / 'depth_tracks.csv', index=False)
         pd.DataFrame(frame_counts).to_csv(output / 'depth_track_counts.csv', index=False)
         stats = {'coordinate_frame': 'camera_optical_XZ', 'confirmed_track_ids': sorted({track['track_id'] for track in track_rows}), 'confirmed_track_observations': len(track_rows), 'matched_observations': sum(track['matched'] for track in track_rows), 'processed_frames': len(frame_counts), 'mean_tracking_ms': float(np.mean(tracking_times)), 'ground_truth_used': False}
+        if args.appearance:
+            stats['appearance_reidentifications'] = tracker.reidentifications
+            diagnostic_fields = ['timestamp', 'track_id', 'cluster_id', 'gap_s', 'color_distance', 'nearest_other_color_distance', 'displacement_m', 'spatial_limit_m', 'reason']
+            diagnostics = pd.DataFrame(tracker.reid_diagnostics, columns=diagnostic_fields)
+            diagnostics.to_csv(output / 'appearance_reid_diagnostics.csv', index=False)
+            stats['reid_diagnostic_counts'] = diagnostics.reason.value_counts().to_dict()
         (output / 'depth_tracking_stats.json').write_text(json.dumps(stats, indent=2))
         print(json.dumps(stats, indent=2))
     print(counts.to_string())
@@ -360,6 +374,13 @@ def main():
     parser.add_argument('--fps', type=float, default=5.0, help='Diagnostic GIF sampling rate')
     parser.add_argument('--depth-diagnostics', action='store_true', help='Compare metric 3D DBSCAN radii without tracking')
     parser.add_argument('--depth-tracking', action='store_true', help='Track metric XZ detections with persistent IDs')
+    parser.add_argument('--appearance', action='store_true')
+    parser.add_argument('--appearance-weight', type=float, default=0.5)
+    parser.add_argument('--appearance-gate', type=float, default=0.65)
+    parser.add_argument('--reid-gate', type=float, default=0.35)
+    parser.add_argument('--reid-margin', type=float, default=0.12)
+    parser.add_argument('--reid-age', type=float, default=5.0)
+    parser.add_argument('--reid-speed', type=float, default=1.5)
     parser.add_argument('--depth-min-hits', type=int, default=3)
     parser.add_argument('--depth-tentative-age', type=float, default=0.25)
     parser.add_argument('--depth-distance-gate', type=float, default=0.65)
@@ -388,6 +409,8 @@ def main():
     args = parser.parse_args()
     if args.directory is None:
         parser.error('Provide a recording directory or configuration')
+    if args.appearance and not args.depth_tracking:
+        parser.error('--appearance requires depth tracking')
     if args.no_publish:
         args.publish_results = None
     if args.publish_results and not args.depth_tracking:
