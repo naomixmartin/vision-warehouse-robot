@@ -1,0 +1,105 @@
+"""Run the saved LiDAR and depth tracking baselines on the warehouse benchmark."""
+
+import argparse
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[2]
+DATA = Path('data/processed/perception/object_motion_test')
+SCENARIOS = ('pedestrian_crossing', 'pedestrian_crossing_identical', 'pedestrian_proximity', 'forklift_occlusion', 'camera_coverage', 'dense_warehouse')
+MODALITIES = {
+    'lidar': ('lidar_tracking_test', 'lidar_tracking', 'lidar_tracking_benchmark'),
+    'depth': ('camera_tracking_test', 'camera_tracking', 'camera_depth_benchmark'),
+}
+
+
+def available_profile(directory, base):
+    """Choose an output profile without overwriting an earlier experiment."""
+    profile, index = base, 2
+    while (ROOT / directory / profile).exists():
+        profile = f'{base}_{index:02d}'
+        index += 1
+    return profile
+
+
+def validate_recording(scenario):
+    """Check that a named recording exists and was completed."""
+    directory = DATA / scenario
+    metadata = json.loads((ROOT / directory / 'metadata.json').read_text())
+    if not metadata.get('completed') or metadata.get('scenario', {}).get('name') != scenario:
+        raise ValueError(f'Incomplete or mismatched recording: {directory}')
+    return directory
+
+
+def run_experiment(directory, modality, settings, temporary, ray_filter=False, track_age=None):
+    """Run the existing experiment with saved parameters and local-only outputs."""
+    module, _, base = MODALITIES[modality]
+    if modality == 'lidar' and ray_filter:
+        base = 'lidar_tracking_ray_filter'
+    if modality == 'depth' and track_age is not None:
+        base = f'camera_depth_age_{track_age:.1f}s'
+    profile = available_profile(directory, base)
+    config = dict(settings)
+    config.update(directory=str(directory), profile=profile)
+    # never publish benchmark runs over the original baseline results
+    config.pop('publish_results', None)
+    if modality == 'depth':
+        config.update(no_publish=True, depth_tracking=True, diagnostics=False, depth_diagnostics=False)
+    else:
+        config.update(tracking_only=False, no_gif=False, ray_filter=ray_filter)
+    if modality == 'depth' and track_age is not None:
+        config['max_age'] = track_age
+    path = temporary / f'{directory.name}_{modality}.json'
+    path.write_text(json.dumps(config, indent=2))
+    print(f'\n=== {directory.name}: {modality} ===\nOutput: {directory / profile}', flush=True)
+    subprocess.run([sys.executable, '-m', f'experiments.perception.{module}', '--config', str(path)], cwd=ROOT, check=True)
+    return directory / profile
+
+
+def main():
+    """Run all or selected scenarios sequentially using the finalized configurations."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--scenarios', nargs='+', choices=SCENARIOS, default=list(SCENARIOS))
+    parser.add_argument('--modality', choices=('both', 'lidar', 'depth'), default='both')
+    parser.add_argument('--ray-filter', action='store_true', help='Enable map ray filtering for LiDAR runs')
+    parser.add_argument('--track-age-sweep', action='store_true', help='Test depth track ages of 1.2, 1.6 and 2.0 seconds')
+    args = parser.parse_args()
+    if args.track_age_sweep and args.modality != 'depth':
+        parser.error('--track-age-sweep requires --modality depth')
+    if args.ray_filter and args.modality == 'depth':
+        parser.error('--ray-filter requires LiDAR')
+    modalities = tuple(MODALITIES) if args.modality == 'both' else (args.modality,)
+    scenarios = list(dict.fromkeys(args.scenarios))
+    try:
+        directories = [validate_recording(scenario) for scenario in scenarios]
+        settings = {modality: json.loads((ROOT / 'configs' / MODALITIES[modality][1] / 'stationary_robot.json').read_text()) for modality in modalities}
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+
+    successes, failures = [], []
+    ages = (1.2, 1.6, 2.0) if args.track_age_sweep else (None,)
+    with tempfile.TemporaryDirectory(prefix='warehouse_benchmark_') as temporary:
+        for directory in directories:
+            for modality in modalities:
+                for age in ages:
+                    label = f'{modality} age={age}s' if age is not None else modality
+                    try:
+                        successes.append(run_experiment(directory, modality, settings[modality], Path(temporary), args.ray_filter, age))
+                    except subprocess.CalledProcessError as error:
+                        failures.append((directory.name, label, error.returncode))
+                        print(f'Failed: {directory.name} / {label} (exit {error.returncode})', file=sys.stderr, flush=True)
+
+    print(f'\nCompleted {len(successes)} of {len(directories) * len(modalities) * len(ages)} runs.')
+    for path in successes:
+        print(f'  {path}')
+    for scenario, modality, code in failures:
+        print(f'  FAILED: {scenario} / {modality} (exit {code})', file=sys.stderr)
+    return int(bool(failures))
+
+
+if __name__ == '__main__':
+    sys.exit(main())

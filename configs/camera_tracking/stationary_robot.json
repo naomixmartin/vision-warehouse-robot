@@ -13,7 +13,7 @@
   "depth_min_samples": 5,
   "depth_min_points": 50,
   "max_sync_gap": 0.05,
-  "max_age": 0.8,
+  "max_age": 1.6,
   "depth_min_hits": 3,
   "depth_tentative_age": 0.25,
   "depth_distance_gate": 0.65,
