@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 DATA = Path('data/processed/perception/object_motion_test')
 SCENARIOS = ('pedestrian_crossing', 'pedestrian_crossing_identical', 'pedestrian_proximity', 'forklift_occlusion', 'camera_coverage', 'dense_warehouse')
+APPEARANCE_SWEEP = {'A': (0.45, 0.12, 5.0), 'B': (0.55, 0.12, 5.0), 'C': (0.55, 0.05, 5.0), 'D': (0.55, 0.05, 10.0)}
 MODALITIES = {
     'lidar': ('lidar_tracking_test', 'lidar_tracking', 'lidar_tracking_benchmark'),
     'depth': ('camera_tracking_test', 'camera_tracking', 'camera_depth_benchmark'),
@@ -35,13 +36,15 @@ def validate_recording(scenario):
     return directory
 
 
-def run_experiment(directory, modality, settings, temporary, ray_filter=False, track_age=None):
+def run_experiment(directory, modality, settings, temporary, ray_filter=False, track_age=None, appearance=False, appearance_trial=None):
     """Run the existing experiment with saved parameters and local-only outputs."""
     module, _, base = MODALITIES[modality]
     if modality == 'lidar' and ray_filter:
         base = 'lidar_tracking_ray_filter'
     if modality == 'depth' and track_age is not None:
         base = f'camera_depth_age_{track_age:.1f}s'
+    if appearance:
+        base = 'camera_depth_appearance' if appearance_trial is None else f'camera_depth_appearance_{appearance_trial}'
     profile = available_profile(directory, base)
     config = dict(settings)
     config.update(directory=str(directory), profile=profile)
@@ -53,6 +56,11 @@ def run_experiment(directory, modality, settings, temporary, ray_filter=False, t
         config.update(tracking_only=False, no_gif=False, ray_filter=ray_filter)
     if modality == 'depth' and track_age is not None:
         config['max_age'] = track_age
+    if appearance:
+        config.update(appearance=True, max_age=1.6)
+        if appearance_trial is not None:
+            gate, margin, retention = APPEARANCE_SWEEP[appearance_trial]
+            config.update(reid_gate=gate, reid_margin=margin, reid_age=retention)
     path = temporary / f'{directory.name}_{modality}.json'
     path.write_text(json.dumps(config, indent=2))
     print(f'\n=== {directory.name}: {modality} ===\nOutput: {directory / profile}', flush=True)
@@ -63,11 +71,24 @@ def run_experiment(directory, modality, settings, temporary, ray_filter=False, t
 def main():
     """Run all or selected scenarios sequentially using the finalized configurations."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--scenarios', nargs='+', choices=SCENARIOS, default=list(SCENARIOS))
+    parser.add_argument('--scenarios', nargs='+', choices=SCENARIOS, default=None)
     parser.add_argument('--modality', choices=('both', 'lidar', 'depth'), default='both')
     parser.add_argument('--ray-filter', action='store_true', help='Enable map ray filtering for LiDAR runs')
     parser.add_argument('--track-age-sweep', action='store_true', help='Test depth track ages of 1.2, 1.6 and 2.0 seconds')
+    parser.add_argument('--appearance', action='store_true', help='Run appearance-enhanced depth tracking at 1.6s')
+    parser.add_argument('--appearance-sweep', action='store_true', help='Run four appearance tuning trials')
+    parser.add_argument('--appearance-trial', choices=tuple(APPEARANCE_SWEEP), help='Run one appearance configuration across the selected scenarios')
     args = parser.parse_args()
+    if args.appearance_trial and args.appearance_sweep:
+        parser.error('--appearance-trial and --appearance-sweep are mutually exclusive')
+    if args.appearance_trial:
+        args.appearance = True
+    if args.appearance_sweep:
+        args.appearance = True
+    if args.scenarios is None:
+        args.scenarios = ['forklift_occlusion', 'camera_coverage'] if args.appearance_sweep else list(SCENARIOS)
+    if args.appearance and (args.modality != 'depth' or args.track_age_sweep):
+        parser.error('--appearance requires --modality depth without --track-age-sweep')
     if args.track_age_sweep and args.modality != 'depth':
         parser.error('--track-age-sweep requires --modality depth')
     if args.ray_filter and args.modality == 'depth':
@@ -82,18 +103,19 @@ def main():
 
     successes, failures = [], []
     ages = (1.2, 1.6, 2.0) if args.track_age_sweep else (None,)
+    trials = tuple(APPEARANCE_SWEEP) if args.appearance_sweep else (args.appearance_trial,)
     with tempfile.TemporaryDirectory(prefix='warehouse_benchmark_') as temporary:
         for directory in directories:
             for modality in modalities:
                 for age in ages:
-                    label = f'{modality} age={age}s' if age is not None else modality
-                    try:
-                        successes.append(run_experiment(directory, modality, settings[modality], Path(temporary), args.ray_filter, age))
-                    except subprocess.CalledProcessError as error:
-                        failures.append((directory.name, label, error.returncode))
-                        print(f'Failed: {directory.name} / {label} (exit {error.returncode})', file=sys.stderr, flush=True)
-
-    print(f'\nCompleted {len(successes)} of {len(directories) * len(modalities) * len(ages)} runs.')
+                    for trial in trials:
+                        label = f'{modality} age={age}s' if age is not None else modality
+                        try:
+                            successes.append(run_experiment(directory, modality, settings[modality], Path(temporary), args.ray_filter, age, args.appearance, trial))
+                        except subprocess.CalledProcessError as error:
+                            failures.append((directory.name, label, error.returncode))
+                            print(f'Failed: {directory.name} / {label} (exit {error.returncode})', file=sys.stderr, flush=True)
+    print(f'\nCompleted {len(successes)} of {len(directories) * len(modalities) * len(ages) * len(trials)} runs.')
     for path in successes:
         print(f'  {path}')
     for scenario, modality, code in failures:
