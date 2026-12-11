@@ -232,12 +232,20 @@ def evaluate(directory, profile, modality, gate=0.20, support_tolerance=0.15):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--scenarios', nargs='+', choices=SCENARIOS, default=SCENARIOS)
+    parser.add_argument('--scenarios', nargs='+', choices=SCENARIOS, default=None)
     parser.add_argument('--modality', choices=('all', *PROFILES), default='all')
     parser.add_argument('--gate', type=float, default=0.20)
     parser.add_argument('--support-tolerance', type=float, default=0.15)
     parser.add_argument('--track-age-sweep', action='store_true', help='Evaluate depth baseline and track-age sweep profiles')
+    parser.add_argument('--appearance', action='store_true', help='Compare the 1.6s depth baseline with appearance tracking')
+    parser.add_argument('--appearance-sweep', action='store_true')
     args = parser.parse_args()
+    if args.appearance_sweep:
+        args.appearance = True
+    if args.scenarios is None:
+        args.scenarios = ('forklift_occlusion', 'camera_coverage') if args.appearance_sweep else SCENARIOS
+    if args.appearance and (args.modality not in ('all', 'depth') or args.track_age_sweep):
+        parser.error('--appearance requires depth evaluation without --track-age-sweep')
     if args.track_age_sweep and args.modality not in ('all', 'depth'):
         parser.error('--track-age-sweep requires depth evaluation')
     if args.gate <= 0 or args.support_tolerance < 0:
@@ -246,6 +254,10 @@ def main():
     for scenario in args.scenarios:
         directory = DATA / scenario
         selections = [('depth', prefix) for prefix in (PROFILES['depth'], 'camera_depth_age_1.2s', 'camera_depth_age_1.6s', 'camera_depth_age_2.0s')] if args.track_age_sweep else PROFILES.items()
+        if args.appearance:
+            selections = [('depth', prefix) for prefix in ('camera_depth_age_1.6s', 'camera_depth_appearance')]
+        if args.appearance_sweep:
+            selections += [('depth', f'camera_depth_appearance_{trial}') for trial in ('A', 'B', 'C', 'D')]
         for kind, prefix in selections:
             if args.modality not in ('all', kind):
                 continue
@@ -264,6 +276,8 @@ def main():
         table = pd.DataFrame(summary)
         print(table.to_string(index=False))
         filename = 'track_age_summary.csv' if args.track_age_sweep else 'evaluation_summary_v2.csv'
+        if args.appearance:
+            filename = 'appearance_sweep_summary.csv' if args.appearance_sweep else 'appearance_summary.csv'
         table.to_csv(DATA / filename, index=False)
     for failure in failures:
         print(f'FAILED: {failure}')
