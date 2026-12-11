@@ -19,5 +19,12 @@
   "depth_distance_gate": 0.65,
   "depth_mahalanobis_gate": 9.21,
   "depth_measurement_std": 0.15,
-  "depth_acceleration_std": 0.8
+  "depth_acceleration_std": 0.8,
+  "appearance": true,
+  "appearance_weight": 0.5,
+  "appearance_gate": 0.65,
+  "reid_gate": 0.55,
+  "reid_margin": 0.05,
+  "reid_age": 5.0,
+  "reid_speed": 1.5
 }
