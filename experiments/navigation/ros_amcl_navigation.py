@@ -14,19 +14,21 @@ from rclpy.qos import qos_profile_sensor_data
 from geometry_msgs.msg import TwistStamped
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import LaserScan
+from irobot_create_msgs.msg import HazardDetectionVector
 from tf2_ros import Buffer, TransformListener, TransformException
 
 from robotics.static_map import StaticOccupancyMap
 from robotics.path_planning import PathPlanner
 from robotics.path_following import RegulatedPurePursuit
 from robotics.navigation import NavigationCoordinator
+from robotics.dynamic_obstacles import DynamicObstacleLayer
 
 
 class PlanningGrid:
     """Adapt static map coordinates to the existing scalar planner interface."""
     def __init__(self, static_map):
         self.map = static_map
-        self.grid = static_map.grid
+        self.grid = static_map.grid.copy()
         self.width, self.height = static_map.width, static_map.height
         self.resolution = static_map.resolution
 
@@ -86,6 +88,14 @@ class NavigationExperiment(Node):
         self.cmd = self.create_publisher(TwistStamped, '/cmd_vel', 10)
         self.odom, self.truth, self.samples = [], [], []
         self.scan = None
+        self.dynamic = DynamicObstacleLayer(self.static_map)
+        self.last_observation = -math.inf
+        self.last_costmap = -math.inf
+        self.last_retry = -math.inf
+        self.obstacle_updates = []
+        self.replanned_paths = []
+        self.live_stops = 0
+        self.hazard = False
         self.start_time = None
         self.status = 'waiting'
         self.initial_path = []
@@ -93,6 +103,7 @@ class NavigationExperiment(Node):
         self.create_subscription(Odometry, '/odom', lambda m: self.record(m, self.odom), qos_profile_sensor_data)
         self.create_subscription(Odometry, '/sim_ground_truth_pose', lambda m: self.record(m, self.truth), qos_profile_sensor_data)
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
+        self.create_subscription(HazardDetectionVector, '/hazard_detection', self.on_hazard, qos_profile_sensor_data)
         self.create_timer(0.1, self.control)
         self.get_logger().info('Waiting for fresh LiDAR, odometry and AMCL TF. Ground truth is evaluation-only.')
 
@@ -102,6 +113,12 @@ class NavigationExperiment(Node):
 
     def on_scan(self, msg):
         self.scan = msg
+
+    def on_hazard(self, msg):
+        # stop on physical bumper contact, not the known simulated cliff false positives
+        if self.status == 'navigating' and any(d.type == 1 for d in msg.detections):
+            self.hazard = True
+            self.finish('bumper_contact')
 
     def publish(self, v=0.0, w=0.0):
         msg = TwistStamped()
@@ -145,6 +162,7 @@ class NavigationExperiment(Node):
                 return
             tf = stamped.transform
             points = self.scan_points()
+            scan_tf = self.tf.lookup_transform('map', 'base_link', Time.from_msg(self.scan.header.stamp)).transform
         except TransformException:
             self.publish()
             return
@@ -152,6 +170,23 @@ class NavigationExperiment(Node):
             self.publish()
             return
         pose = (tf.translation.x, tf.translation.y, yaw(tf.rotation))
+        # transform returns at acquisition time, not at the latest robot pose
+        a = yaw(scan_tf.rotation)
+        c, sn = math.cos(a), math.sin(a)
+        map_points = points @ np.array([[c, sn], [-sn, c]]) + [scan_tf.translation.x, scan_tf.translation.y]
+        scan_time = stamp(self.scan)
+        if scan_time > self.last_observation:
+            self.dynamic.observe(map_points, scan_time)
+            self.last_observation = scan_time
+        # throttle expensive full-map inflation while retaining the immediate safety check
+        if now - self.last_costmap >= 0.5:
+            self.last_costmap = now
+            if self.dynamic.refresh(self.grid, now):
+                self.nav.update_map()
+                self.obstacle_updates.append((now, len(self.dynamic.active)))
+        # express the scan in the current robot frame for swept-footprint testing
+        c, sn = math.cos(pose[2]), math.sin(pose[2])
+        points = (map_points - pose[:2]) @ np.array([[c, -sn], [sn, c]])
         if self.status == 'waiting':
             self.publish()
             if not self.nav.start(pose, self.args.goal):
@@ -164,7 +199,17 @@ class NavigationExperiment(Node):
             if self.args.plan_only:
                 self.finish('plan_only')
                 return
+        # retry temporary blockages rather than terminating the navigation run
+        previous_replans = self.nav.replans
+        if self.nav.status != 'navigating' and self.nav.status != 'goal_reached' and now - self.last_retry >= 1.0:
+            self.last_retry = now
+            self.publish()
+            self.nav.replans += 1
+            self.nav.plan_route(pose)
         v, w = self.nav.compute_command(pose)
+        if self.nav.replans > previous_replans and self.nav.status == 'navigating':
+            self.replanned_paths.append((now, list(self.controller.path)))
+            self.get_logger().info(f'Replanned route: {len(self.controller.path)} cells')
         # stop for live obstacles intersecting a conservative swept circular footprint
         radius = self.planner.robot_radius + 0.08
         unsafe = False
@@ -176,10 +221,14 @@ class NavigationExperiment(Node):
                 break
         if unsafe and (abs(v) > 1e-8 or abs(w) > 1e-8):
             v, w = 0.0, 0.0
-            self.finish('live_obstacle_stop')
+            self.publish()
+            self.live_stops += 1
+            # force an updated costmap before retrying a blocked route
+            self.last_costmap = -math.inf
+            self.nav.status = 'blocked'
         if not self.samples or t.nanoseconds / 1e9 > self.samples[-1][0]:
             self.samples.append((t.nanoseconds / 1e9, *pose, v, w, float(np.min(np.linalg.norm(points, axis=1)))))
-        if self.nav.status != 'navigating' and self.status == 'navigating':
+        if self.nav.status == 'goal_reached' and self.status == 'navigating':
             self.finish(self.nav.status)
         if self.status == 'navigating':
             self.publish(v, w)
@@ -207,6 +256,13 @@ def save_results(node, output):
         metrics['estimated_goal_error_m'] = math.dist(estimated[-1, :2], node.args.goal)
         metrics['ground_truth_goal_error_m'] = math.dist(truth[-1, :2], node.args.goal) if np.isfinite(truth[-1]).all() else None
         metrics['minimum_lidar_return_distance_m'] = float(samples[:, -1].min())
+    metrics.update({'dynamic_costmap_updates': len(node.obstacle_updates), 'live_safety_stop_samples': node.live_stops, 'successful_replans': len(node.replanned_paths), 'bumper_contact': node.hazard})
+    np.savetxt(output / 'dynamic_obstacles.csv', np.asarray(node.obstacle_updates).reshape(-1, 2), delimiter=',', header='time,occupied_cells', comments='')
+    with (output / 'replanned_paths.csv').open('w') as f:
+        f.write('time,x,y\n')
+        for t, path in node.replanned_paths:
+            for x, y in path:
+                f.write(f'{t},{x},{y}\n')
     (output / 'metrics.json').write_text(json.dumps(metrics, indent=2))
     np.savetxt(output / 'trajectory.csv', np.column_stack((samples, odom, truth)), delimiter=',', header='time,amcl_x,amcl_y,amcl_yaw,v,w,min_scan_distance,odom_x,odom_y,odom_yaw,gt_x,gt_y,gt_yaw', comments='')
     np.savetxt(output / 'planned_path.csv', np.asarray(node.initial_path).reshape(-1, 2), delimiter=',', header='x,y', comments='')
@@ -225,6 +281,9 @@ def save_results(node, output):
     ax.plot(path[:, 0], path[:, 1], '--', label='A* path')
     for name, poses in [('AMCL', estimated), ('Odometry', odom), ('Ground truth', truth)]:
         ax.plot(poses[:, 0], poses[:, 1], label=name)
+    for i, (_, route) in enumerate(node.replanned_paths):
+        route = np.asarray(route)
+        ax.plot(route[:, 0], route[:, 1], ':', color='tab:orange', alpha=0.5, label='Replanned routes' if i == 0 else None)
     ax.scatter(*node.args.goal, marker='*', s=100, label='Goal')
     focus = np.vstack((path, estimated[:, :2], np.asarray(node.args.goal).reshape(1, 2)))
     ax.set_xlim(focus[:, 0].min()-1, focus[:, 0].max()+1)
