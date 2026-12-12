@@ -27,10 +27,14 @@ class Track:
         self.confirmed = min_hits <= 1
         self.required_hits = min_hits
         self.matched = True
+        self.extent = np.asarray(detection['extent'], dtype=float).copy() if 'extent' in detection else None
 
     def update(self, detection, timestamp, min_hits):
         """Update the filter and confirm a repeatedly observed track."""
         self.filter.update(detection['position'])
+        if 'extent' in detection:
+            extent = np.asarray(detection['extent'], dtype=float)
+            self.extent = extent.copy() if self.extent is None else 0.9 * self.extent + 0.1 * extent
         self.last_seen = timestamp
         self.hits += 1
         self.consecutive_hits += 1
@@ -58,6 +62,13 @@ class MultiObjectTracker:
         self.tracks = []
         self.next_id = 1
         self.last_timestamp = None
+
+    def predicted_tracks(self, timestamp, max_gap=0.25):
+        """Return recent confirmed track predictions without mutating the filters."""
+        dt = 0.0 if self.last_timestamp is None else timestamp - self.last_timestamp
+        if dt < 0:
+            raise ValueError('Tracking timestamps must be ordered')
+        return [{'track_id': track.id, 'position': track.filter.state[:2] + dt * track.filter.state[2:], 'extent': track.extent.copy() if track.extent is not None else None} for track in self.tracks if track.confirmed and timestamp - track.last_seen <= min(max_gap, self.max_age)]
 
     def associate(self, detections):
         """Match predicted tracks to detections using gated Mahalanobis costs."""
