@@ -100,6 +100,10 @@ class NavigationExperiment(Node):
         self.status = 'waiting'
         self.initial_path = []
         self.last_log = -math.inf
+        self.perception = None
+        if args.perception:
+            from experiments.navigation.moving_perception_demo import MovingPerception
+            self.perception = MovingPerception(self)
         self.create_subscription(Odometry, '/odom', lambda m: self.record(m, self.odom), qos_profile_sensor_data)
         self.create_subscription(Odometry, '/sim_ground_truth_pose', lambda m: self.record(m, self.truth), qos_profile_sensor_data)
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
@@ -195,10 +199,19 @@ class NavigationExperiment(Node):
             self.initial_path = list(self.controller.path)
             self.start_time = now
             self.status = 'navigating'
+            if self.args.scene_dir:
+                from robotics.object_scenario import write_json
+                write_json(self.args.scene_dir / 'start.json', {'motion_start': now + 0.2})
             self.get_logger().info(f'Planned {len(self.initial_path)} cells from {pose} to {self.args.goal}')
             if self.args.plan_only:
                 self.finish('plan_only')
                 return
+        if self.perception is not None:
+            try:
+                lidar_tf = self.tf.lookup_transform('base_link', self.scan.header.frame_id, Time.from_msg(self.scan.header.stamp)).transform
+                self.perception.process(self.scan, (scan_tf.translation.x, scan_tf.translation.y, yaw(scan_tf.rotation)), (lidar_tf.translation.x, lidar_tf.translation.y, yaw(lidar_tf.rotation)), pose)
+            except TransformException:
+                pass
         # retry temporary blockages rather than terminating the navigation run
         previous_replans = self.nav.replans
         if self.nav.status != 'navigating' and self.nav.status != 'goal_reached' and now - self.last_retry >= 1.0:
@@ -308,6 +321,8 @@ def save_results(node, output):
         for name, poses in [('AMCL', estimated), ('Odometry', odom)]:
             ax.plot(times-times[0], np.linalg.norm(poses[:, :2]-truth[:, :2], axis=1), label=name)
         ax.set_xlabel('Simulation time (s)'); ax.set_ylabel('Position error (m)'); ax.legend(); fig.tight_layout(); fig.savefig(output / 'localization_error.png', dpi=160); plt.close(fig)
+    if node.perception is not None:
+        node.perception.save(output)
     print(json.dumps(metrics, indent=2), flush=True)
     print(f'Results saved to {output}', flush=True)
 
@@ -319,6 +334,8 @@ def main():
     parser.add_argument('--speed', type=float, default=0.15)
     parser.add_argument('--timeout', type=float, default=120.0, help='Maximum simulated navigation seconds')
     parser.add_argument('--plan-only', action='store_true')
+    parser.add_argument('--perception', action='store_true')
+    parser.add_argument('--scene-dir', type=Path)
     parser.add_argument('--output', type=Path, default=Path('results/navigation') / time.strftime('%Y%m%d_%H%M%S'))
     args = parser.parse_args()
     if not 0 < args.speed <= 0.3 or args.timeout <= 0 or not np.isfinite(args.goal).all():

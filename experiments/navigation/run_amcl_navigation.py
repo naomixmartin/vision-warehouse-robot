@@ -15,7 +15,7 @@ class Runner:
         self.logs = logs
         self.timeout = timeout
         self.processes = []
-        self.env = dict(os.environ, MPLBACKEND='Agg')
+        self.env = dict(os.environ, MPLBACKEND='Agg', PYTHONPATH=str(Path.cwd()) + os.pathsep + os.environ.get('PYTHONPATH', ''))
 
     def start(self, name, command):
         """Start a managed process group and save its output."""
@@ -108,7 +108,13 @@ def main():
     parser.add_argument('--timeout', type=float, default=120.0, help='Navigation timeout in simulation seconds')
     parser.add_argument('--startup-timeout', type=float, default=300.0, help='Readiness timeout per step in wall seconds')
     parser.add_argument('--plan-only', action='store_true')
+    parser.add_argument('--perception', action='store_true', help='Track pedestrians and render the combined camera/map GIF')
+    parser.add_argument('--scenario', type=Path, help='Optional pedestrian scenario JSON')
     args = parser.parse_args()
+    if args.perception and args.plan_only:
+        parser.error('Perception requires robot motion')
+    if args.scenario and not args.perception:
+        parser.error('--scenario requires --perception')
     if not 0 < args.speed <= 0.3 or args.timeout <= 0 or args.startup_timeout <= 0:
         parser.error('Invalid speed or timeout')
     if os.environ.get('ROS_DISTRO') != 'jazzy':
@@ -117,6 +123,7 @@ def main():
     logs = Path('results/navigation') / f'startup_{time.strftime("%Y%m%d_%H%M%S")}_{os.getpid()}'
     logs.mkdir(parents=True)
     runner = Runner(logs, args.startup_timeout)
+    scene = None
     def interrupt(signum, frame):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, interrupt)
@@ -154,19 +161,28 @@ def main():
         if 'is_docked: true' in dock and not args.plan_only:
             runner.foreground('undocking', [sys.executable, '-m', 'scripts.ros_undock'], timeout=args.startup_timeout)
             runner.wait('undocked robot', ['ros2', 'topic', 'echo', '/dock_status', '--once'], r'is_docked: false')
+        if args.perception:
+            from experiments.navigation.moving_perception_demo import DemoScene
+            from robotics.static_map import StaticOccupancyMap
+            scene = DemoScene(logs / 'objects', StaticOccupancyMap('maps/warehouse.yaml'), args.goal, args.timeout+5.0, args.scenario)
+            scene.spawn(args.startup_timeout)
         command = [sys.executable, '-m', 'experiments.navigation.ros_amcl_navigation', '--goal', *map(str, args.goal), '--speed', str(args.speed), '--timeout', str(args.timeout)]
         if args.plan_only:
             command.append('--plan-only')
+        if args.perception:
+            command.extend(['--perception', '--scene-dir', str(scene.directory)])
         print('Starting navigation experiment...', flush=True)
         runner.foreground('navigation', command)
         return 0
     except KeyboardInterrupt:
         print('Interrupted.', flush=True)
         return 130
-    except RuntimeError as exc:
+    except (RuntimeError, ValueError, OSError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     finally:
+        if scene is not None:
+            scene.close()
         runner.close()
         print(f'Startup logs: {logs}', flush=True)
 
