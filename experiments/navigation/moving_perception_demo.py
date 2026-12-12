@@ -84,8 +84,8 @@ class MovingPerception:
         self.previews, self.rows, self.detections = [], [], []
         self.processed = self.camera_frames = self.color_detections = self.camera_skipped = 0
         self.last_preview = -math.inf
-        node.create_subscription(Image, '/oakd/rgb/preview/image_raw', self.rgb.append, qos_profile_sensor_data)
-        node.create_subscription(Image, '/oakd/rgb/preview/depth', self.depth.append, qos_profile_sensor_data)
+        node.create_subscription(Image, '/oakd/rgb/preview/image_raw', lambda msg: self.rgb.append(msg), qos_profile_sensor_data)
+        node.create_subscription(Image, '/oakd/rgb/preview/depth', lambda msg: self.depth.append(msg), qos_profile_sensor_data)
         node.create_subscription(CameraInfo, '/oakd/rgb/preview/camera_info', self.on_info, qos_profile_sensor_data)
 
     def on_info(self, msg):
