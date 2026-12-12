@@ -1,0 +1,22 @@
+scenario,method,scope,mean_ms,p95_ms,events,mean_clustering_ms,mean_tracking_ms,appearance_reidentifications,extent_associations
+20261210_000457,lidar,LiDAR detector and tracker per valid scan,7.782777686150848,8.556413200221867,1523,,,,
+20261210_000457,camera,"DBSCAN and tracking only; excludes background subtraction, back-projection, image loading and appearance extraction",28.670375660008176,,200,27.52199251498041,1.1483831450277648,0.0,
+20261210_000457,fusion,"Per-event detector and shared tracker, excludes GIF rendering; depth includes recorded depth loading",8.130078160179998,23.0107439002495,1723,,,,99.0
+pedestrian_crossing,lidar,LiDAR detector and tracker per valid scan,4.668990801036052,4.229553400637087,1523,,,,
+pedestrian_crossing,camera,"DBSCAN and tracking only; excludes background subtraction, back-projection, image loading and appearance extraction",15.596124964977207,,200,14.90678637511337,0.6893385898638371,0.0,
+pedestrian_crossing,fusion,"Per-event detector and shared tracker, excludes GIF rendering; depth includes recorded depth loading",5.264450448074964,10.428324800159315,1723,,,,0.0
+pedestrian_crossing_identical,lidar,LiDAR detector and tracker per valid scan,8.452038357717647,6.542976800301404,1532,,,,
+pedestrian_crossing_identical,camera,"DBSCAN and tracking only; excludes background subtraction, back-projection, image loading and appearance extraction",19.335476955075137,,200,18.541294250026112,0.7941827050490247,0.0,
+pedestrian_crossing_identical,fusion,"Per-event detector and shared tracker, excludes GIF rendering; depth includes recorded depth loading",9.22494581177184,17.944071650072132,1732,,,,0.0
+pedestrian_proximity,lidar,LiDAR detector and tracker per valid scan,4.393294208886098,3.9462687989725964,1532,,,,
+pedestrian_proximity,camera,"DBSCAN and tracking only; excludes background subtraction, back-projection, image loading and appearance extraction",20.570695984979466,,200,20.170380295012365,0.4003156899671012,0.0,
+pedestrian_proximity,fusion,"Per-event detector and shared tracker, excludes GIF rendering; depth includes recorded depth loading",5.628133020190503,14.212283600500069,1732,,,,0.0
+forklift_occlusion,lidar,LiDAR detector and tracker per valid scan,7.381323839617028,7.368266401135769,1534,,,,
+forklift_occlusion,camera,"DBSCAN and tracking only; excludes background subtraction, back-projection, image loading and appearance extraction",63.498901545044646,,200,62.97887568495753,0.5200258600871166,4.0,
+forklift_occlusion,fusion,"Per-event detector and shared tracker, excludes GIF rendering; depth includes recorded depth loading",13.31943936273694,57.23915365042558,1734,,,,1.0
+camera_coverage,lidar,LiDAR detector and tracker per valid scan,3.7447920084987567,3.8751131996832546,1529,,,,
+camera_coverage,camera,"DBSCAN and tracking only; excludes background subtraction, back-projection, image loading and appearance extraction",14.888617210008306,,200,14.17408917506691,0.7145280349413952,1.0,
+camera_coverage,fusion,"Per-event detector and shared tracker, excludes GIF rendering; depth includes recorded depth loading",4.349032967017281,9.751766200133712,1729,,,,0.0
+dense_warehouse,lidar,LiDAR detector and tracker per valid scan,8.536531752596273,8.976155900654703,1528,,,,
+dense_warehouse,camera,"DBSCAN and tracking only; excludes background subtraction, back-projection, image loading and appearance extraction",45.421209040005124,,200,43.033611390064834,2.3875976499402896,1.0,
+dense_warehouse,fusion,"Per-event detector and shared tracker, excludes GIF rendering; depth includes recorded depth loading",12.917816929989048,41.0445969495413,1728,,,,42.0

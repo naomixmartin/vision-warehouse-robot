@@ -1,0 +1,4 @@
+frame,timestamp,action,track_ids,input_clusters,output_clusters,point_count,gap_m
+1430,24.534,split,3;4,1,2,50,0.5338403168522803
+1431,24.549,split,3;4,1,2,51,0.5497939125417892
+1432,24.567,split,3;4,1,2,50,0.569366918584921

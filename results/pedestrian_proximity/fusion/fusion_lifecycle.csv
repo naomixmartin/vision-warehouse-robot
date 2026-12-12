@@ -1,0 +1,5 @@
+event_index,timestamp,sensor,track_id,event,confirmed
+198,6.486,lidar,1,created,False
+200,6.519,lidar,1,confirmed,True
+263,7.533,lidar,2,created,False
+265,7.566,lidar,2,confirmed,True

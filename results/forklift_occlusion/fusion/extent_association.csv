@@ -1,0 +1,2 @@
+event,timestamp,track_id,detection_id,sensor,residual_m,measurement_std_m
+266,7.068,1,0,depth,0.5389232029869815,0.45

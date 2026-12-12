@@ -1,0 +1,105 @@
+{
+  "tracking": {
+    "evaluated_frames": 200,
+    "true_positives": 400,
+    "false_positives": 0,
+    "false_negatives": 0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0,
+    "idtp": 400,
+    "idfp": 0,
+    "idfn": 0,
+    "idf1": 1.0,
+    "mota": 1.0,
+    "identity_switches": 0,
+    "fragmentations": 0,
+    "position_rmse_m": 0.13695796218608491,
+    "position_error_p95_m": 0.23225849729166112,
+    "sum_squared_error_m2": 7.502993362466025,
+    "position_match_count": 400,
+    "sensor_supported_frames": 400,
+    "sensor_supported_matches": 400,
+    "sensor_supported_recall": 1.0,
+    "union_supported_frames": 400,
+    "union_supported_matches": 400,
+    "union_supported_recall": 1.0,
+    "objects": {
+      "pedestrian_1": {
+        "present": 200,
+        "matched": 200,
+        "supported": 200,
+        "supported_matched": 200,
+        "identity_switches": 0,
+        "fragmentations": 0,
+        "recall": 1.0,
+        "supported_recall": 1.0
+      },
+      "pedestrian_2": {
+        "present": 200,
+        "matched": 200,
+        "supported": 200,
+        "supported_matched": 200,
+        "identity_switches": 0,
+        "fragmentations": 0,
+        "recall": 1.0,
+        "supported_recall": 1.0
+      }
+    }
+  },
+  "detections_by_sensor": {
+    "lidar": {
+      "evaluated_frames": 1240,
+      "true_positives": 2459,
+      "false_positives": 0,
+      "false_negatives": 21,
+      "precision": 1.0,
+      "all_present_recall": 0.9915322580645162,
+      "f1": 0.9957481271512452
+    },
+    "depth": {
+      "evaluated_frames": 200,
+      "true_positives": 200,
+      "false_positives": 0,
+      "false_negatives": 200,
+      "precision": 1.0,
+      "all_present_recall": 0.5,
+      "f1": 0.6666666666666666
+    }
+  },
+  "processing": {
+    "scope": "Per-event detector and shared tracker, excludes GIF rendering; depth includes recorded depth loading",
+    "mean_ms": 5.628133020190503,
+    "p95_ms": 14.212283600500069,
+    "events": 1732,
+    "by_sensor": {
+      "depth": {
+        "mean_ms": 14.824541079997289,
+        "p95_ms": 22.693803099355137,
+        "events": 200
+      },
+      "lidar": {
+        "mean_ms": 4.4275575554637685,
+        "p95_ms": 4.164514049170976,
+        "events": 1532
+      }
+    },
+    "extent_associations": 0
+  },
+  "recent_sensor_support": {
+    "window_s": 0.15,
+    "sampling": "native fusion events, not independent object observations",
+    "counts": {
+      "both": 1545,
+      "lidar_only": 1332,
+      "depth_only": 0,
+      "prediction_only": 0
+    },
+    "fractions": {
+      "both": 0.5370177267987487,
+      "lidar_only": 0.4629822732012513,
+      "depth_only": 0.0,
+      "prediction_only": 0.0
+    }
+  }
+}

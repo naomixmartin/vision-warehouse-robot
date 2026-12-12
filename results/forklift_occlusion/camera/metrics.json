@@ -1,0 +1,70 @@
+{
+  "tracking": {
+    "evaluated_frames": 200,
+    "true_positives": 286,
+    "false_positives": 21,
+    "false_negatives": 114,
+    "precision": 0.9315960912052117,
+    "recall": 0.715,
+    "f1": 0.809052333804809,
+    "idtp": 243,
+    "idfp": 64,
+    "idfn": 157,
+    "idf1": 0.6874115983026874,
+    "mota": 0.6599999999999999,
+    "identity_switches": 1,
+    "fragmentations": 4,
+    "position_rmse_m": 0.4642940273063424,
+    "position_error_p95_m": 0.5609331557656403,
+    "sum_squared_error_m2": 61.65271792460999,
+    "position_match_count": 286,
+    "sensor_supported_frames": 254,
+    "sensor_supported_matches": 239,
+    "sensor_supported_recall": 0.9409448818897638,
+    "union_supported_frames": 254,
+    "union_supported_matches": 239,
+    "union_supported_recall": 0.9409448818897638,
+    "objects": {
+      "pedestrian_1": {
+        "present": 200,
+        "matched": 88,
+        "supported": 54,
+        "supported_matched": 41,
+        "identity_switches": 1,
+        "fragmentations": 4,
+        "recall": 0.44,
+        "supported_recall": 0.7592592592592593
+      },
+      "forklift_1": {
+        "present": 200,
+        "matched": 198,
+        "supported": 200,
+        "supported_matched": 198,
+        "identity_switches": 0,
+        "fragmentations": 0,
+        "recall": 0.99,
+        "supported_recall": 0.99
+      }
+    }
+  },
+  "detections_by_sensor": {
+    "depth": {
+      "evaluated_frames": 200,
+      "true_positives": 235,
+      "false_positives": 0,
+      "false_negatives": 165,
+      "precision": 1.0,
+      "all_present_recall": 0.5875,
+      "f1": 0.7401574803149606
+    }
+  },
+  "processing": {
+    "scope": "DBSCAN and tracking only; excludes background subtraction, back-projection, image loading and appearance extraction",
+    "mean_clustering_ms": 62.97887568495753,
+    "mean_tracking_ms": 0.5200258600871166,
+    "mean_ms": 63.498901545044646,
+    "p95_ms": null,
+    "events": 200,
+    "appearance_reidentifications": 4
+  }
+}

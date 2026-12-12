@@ -1,0 +1,67 @@
+{
+  "tracking": {
+    "evaluated_frames": 200,
+    "true_positives": 400,
+    "false_positives": 0,
+    "false_negatives": 0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0,
+    "idtp": 400,
+    "idfp": 0,
+    "idfn": 0,
+    "idf1": 1.0,
+    "mota": 1.0,
+    "identity_switches": 0,
+    "fragmentations": 0,
+    "position_rmse_m": 0.11668741829092645,
+    "position_error_p95_m": 0.189630671222511,
+    "sum_squared_error_m2": 5.446381434960655,
+    "position_match_count": 400,
+    "sensor_supported_frames": 394,
+    "sensor_supported_matches": 394,
+    "sensor_supported_recall": 1.0,
+    "union_supported_frames": 400,
+    "union_supported_matches": 400,
+    "union_supported_recall": 1.0,
+    "objects": {
+      "pedestrian_1": {
+        "present": 200,
+        "matched": 200,
+        "supported": 200,
+        "supported_matched": 200,
+        "identity_switches": 0,
+        "fragmentations": 0,
+        "recall": 1.0,
+        "supported_recall": 1.0
+      },
+      "pedestrian_2": {
+        "present": 200,
+        "matched": 200,
+        "supported": 194,
+        "supported_matched": 194,
+        "identity_switches": 0,
+        "fragmentations": 0,
+        "recall": 1.0,
+        "supported_recall": 1.0
+      }
+    }
+  },
+  "detections_by_sensor": {
+    "lidar": {
+      "evaluated_frames": 1241,
+      "true_positives": 2438,
+      "false_positives": 0,
+      "false_negatives": 44,
+      "precision": 1.0,
+      "all_present_recall": 0.9822723609991942,
+      "f1": 0.9910569105691057
+    }
+  },
+  "processing": {
+    "scope": "LiDAR detector and tracker per valid scan",
+    "mean_ms": 8.452038357717647,
+    "p95_ms": 6.542976800301404,
+    "events": 1532
+  }
+}

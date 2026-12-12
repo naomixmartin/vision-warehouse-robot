@@ -1,0 +1,264 @@
+{
+  "scenario": "forklift_occlusion",
+  "scenario_name": "forklift_occlusion",
+  "evaluation": {
+    "stationary_robot": true,
+    "sampling_hz": 10.0,
+    "max_snapshot_age_s": 0.15,
+    "footprint_gate_m": 0.2,
+    "candidate_frames": 201,
+    "common_evaluated_frames": 200,
+    "excluded_frames": 1,
+    "matching": "One-to-one oriented footprint distance with center distance tie-break; IDF1 uses global assignment of eligible identity pairs.",
+    "position_error_reference": "Simulator object model origin, not exact visible surface center.",
+    "coverage": "All-present recall includes occluded and out-of-view objects. Own-sensor and either-sensor recall use approximate raw-return support.",
+    "alignment": "Assumes occupancy map is aligned with simulator world. Stationary RGB-D tracks are converted using recorded static calibration and odometry pose.",
+    "timing": "Instrumented processing scopes differ; not end-to-end live latency.",
+    "identity_switches": "Count changes across missed observations; fragmentations count resumed tracks after gaps.",
+    "fusion": "Geometry-only LiDAR + depth with extent-aware association; no RGB appearance."
+  },
+  "methods": {
+    "lidar": {
+      "tracking": {
+        "evaluated_frames": 200,
+        "true_positives": 200,
+        "false_positives": 0,
+        "false_negatives": 200,
+        "precision": 1.0,
+        "recall": 0.5,
+        "f1": 0.6666666666666666,
+        "idtp": 200,
+        "idfp": 0,
+        "idfn": 200,
+        "idf1": 0.6666666666666666,
+        "mota": 0.5,
+        "identity_switches": 0,
+        "fragmentations": 0,
+        "position_rmse_m": 0.691006189078358,
+        "position_error_p95_m": 0.7153594422556179,
+        "sum_squared_error_m2": 95.49791066891908,
+        "position_match_count": 200,
+        "sensor_supported_frames": 200,
+        "sensor_supported_matches": 200,
+        "sensor_supported_recall": 1.0,
+        "union_supported_frames": 254,
+        "union_supported_matches": 200,
+        "union_supported_recall": 0.7874015748031497,
+        "objects": {
+          "pedestrian_1": {
+            "present": 200,
+            "matched": 0,
+            "supported": 0,
+            "supported_matched": 0,
+            "identity_switches": 0,
+            "fragmentations": 0,
+            "recall": 0.0,
+            "supported_recall": null
+          },
+          "forklift_1": {
+            "present": 200,
+            "matched": 200,
+            "supported": 200,
+            "supported_matched": 200,
+            "identity_switches": 0,
+            "fragmentations": 0,
+            "recall": 1.0,
+            "supported_recall": 1.0
+          }
+        }
+      },
+      "detections_by_sensor": {
+        "lidar": {
+          "evaluated_frames": 1240,
+          "true_positives": 1240,
+          "false_positives": 0,
+          "false_negatives": 1240,
+          "precision": 1.0,
+          "all_present_recall": 0.5,
+          "f1": 0.6666666666666666
+        }
+      },
+      "processing": {
+        "scope": "LiDAR detector and tracker per valid scan",
+        "mean_ms": 7.381323839617028,
+        "p95_ms": 7.368266401135769,
+        "events": 1534
+      }
+    },
+    "camera": {
+      "tracking": {
+        "evaluated_frames": 200,
+        "true_positives": 286,
+        "false_positives": 21,
+        "false_negatives": 114,
+        "precision": 0.9315960912052117,
+        "recall": 0.715,
+        "f1": 0.809052333804809,
+        "idtp": 243,
+        "idfp": 64,
+        "idfn": 157,
+        "idf1": 0.6874115983026874,
+        "mota": 0.6599999999999999,
+        "identity_switches": 1,
+        "fragmentations": 4,
+        "position_rmse_m": 0.4642940273063424,
+        "position_error_p95_m": 0.5609331557656403,
+        "sum_squared_error_m2": 61.65271792460999,
+        "position_match_count": 286,
+        "sensor_supported_frames": 254,
+        "sensor_supported_matches": 239,
+        "sensor_supported_recall": 0.9409448818897638,
+        "union_supported_frames": 254,
+        "union_supported_matches": 239,
+        "union_supported_recall": 0.9409448818897638,
+        "objects": {
+          "pedestrian_1": {
+            "present": 200,
+            "matched": 88,
+            "supported": 54,
+            "supported_matched": 41,
+            "identity_switches": 1,
+            "fragmentations": 4,
+            "recall": 0.44,
+            "supported_recall": 0.7592592592592593
+          },
+          "forklift_1": {
+            "present": 200,
+            "matched": 198,
+            "supported": 200,
+            "supported_matched": 198,
+            "identity_switches": 0,
+            "fragmentations": 0,
+            "recall": 0.99,
+            "supported_recall": 0.99
+          }
+        }
+      },
+      "detections_by_sensor": {
+        "depth": {
+          "evaluated_frames": 200,
+          "true_positives": 235,
+          "false_positives": 0,
+          "false_negatives": 165,
+          "precision": 1.0,
+          "all_present_recall": 0.5875,
+          "f1": 0.7401574803149606
+        }
+      },
+      "processing": {
+        "scope": "DBSCAN and tracking only; excludes background subtraction, back-projection, image loading and appearance extraction",
+        "mean_clustering_ms": 62.97887568495753,
+        "mean_tracking_ms": 0.5200258600871166,
+        "mean_ms": 63.498901545044646,
+        "p95_ms": null,
+        "events": 200,
+        "appearance_reidentifications": 4
+      }
+    },
+    "fusion": {
+      "tracking": {
+        "evaluated_frames": 200,
+        "true_positives": 290,
+        "false_positives": 20,
+        "false_negatives": 110,
+        "precision": 0.9354838709677419,
+        "recall": 0.725,
+        "f1": 0.8169014084507042,
+        "idtp": 251,
+        "idfp": 59,
+        "idfn": 149,
+        "idf1": 0.7070422535211267,
+        "mota": 0.6675,
+        "identity_switches": 3,
+        "fragmentations": 4,
+        "position_rmse_m": 0.5355709471754946,
+        "position_error_p95_m": 0.6318911543100698,
+        "sum_squared_error_m2": 83.18250944295235,
+        "position_match_count": 290,
+        "sensor_supported_frames": 254,
+        "sensor_supported_matches": 237,
+        "sensor_supported_recall": 0.9330708661417323,
+        "union_supported_frames": 254,
+        "union_supported_matches": 237,
+        "union_supported_recall": 0.9330708661417323,
+        "objects": {
+          "pedestrian_1": {
+            "present": 200,
+            "matched": 90,
+            "supported": 54,
+            "supported_matched": 37,
+            "identity_switches": 3,
+            "fragmentations": 4,
+            "recall": 0.45,
+            "supported_recall": 0.6851851851851852
+          },
+          "forklift_1": {
+            "present": 200,
+            "matched": 200,
+            "supported": 200,
+            "supported_matched": 200,
+            "identity_switches": 0,
+            "fragmentations": 0,
+            "recall": 1.0,
+            "supported_recall": 1.0
+          }
+        }
+      },
+      "detections_by_sensor": {
+        "lidar": {
+          "evaluated_frames": 1240,
+          "true_positives": 1240,
+          "false_positives": 0,
+          "false_negatives": 1240,
+          "precision": 1.0,
+          "all_present_recall": 0.5,
+          "f1": 0.6666666666666666
+        },
+        "depth": {
+          "evaluated_frames": 200,
+          "true_positives": 235,
+          "false_positives": 0,
+          "false_negatives": 165,
+          "precision": 1.0,
+          "all_present_recall": 0.5875,
+          "f1": 0.7401574803149606
+        }
+      },
+      "processing": {
+        "scope": "Per-event detector and shared tracker, excludes GIF rendering; depth includes recorded depth loading",
+        "mean_ms": 13.31943936273694,
+        "p95_ms": 57.23915365042558,
+        "events": 1734,
+        "by_sensor": {
+          "depth": {
+            "mean_ms": 56.22481425998558,
+            "p95_ms": 59.476334251030494,
+            "events": 200
+          },
+          "lidar": {
+            "mean_ms": 7.725518254881837,
+            "p95_ms": 9.207087750473875,
+            "events": 1534
+          }
+        },
+        "extent_associations": 1
+      },
+      "recent_sensor_support": {
+        "window_s": 0.15,
+        "sampling": "native fusion events, not independent object observations",
+        "counts": {
+          "both": 1438,
+          "lidar_only": 2,
+          "depth_only": 209,
+          "prediction_only": 584
+        },
+        "fractions": {
+          "both": 0.6439767129422301,
+          "lidar_only": 0.0008956560680698612,
+          "depth_only": 0.09359605911330049,
+          "prediction_only": 0.26153157187639947
+        }
+      }
+    }
+  }
+}

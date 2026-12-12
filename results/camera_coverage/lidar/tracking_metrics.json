@@ -1,0 +1,53 @@
+{
+  "evaluated_frames": 1240,
+  "skipped_motion_frames": 0,
+  "match_gate_m": 0.45,
+  "visibility_min_beams": 3,
+  "visibility_hit_tolerance_m": 0.06,
+  "detection_visible_only": {
+    "true_positives": 0,
+    "false_positives": 2315,
+    "false_negatives": 0,
+    "precision": 0.0,
+    "recall": null
+  },
+  "tracking_all_present_objects": {
+    "true_positives": 2456,
+    "false_positives": 0,
+    "false_negatives": 24,
+    "precision": 1.0,
+    "recall": 0.9903225806451613
+  },
+  "position_rmse_m": 0.1344580071298601,
+  "velocity_rmse_mps": 0.3454539415394872,
+  "id_switches": 0,
+  "fragmentations": 0,
+  "objects": {
+    "pedestrian_1": {
+      "frames": 1240,
+      "visible_frames": 0,
+      "visible_detection_matches": 0,
+      "track_matches": 1216,
+      "occluded_track_matches": 1216,
+      "id_switches": 0,
+      "fragmentations": 0,
+      "position_rmse_m": 0.1355434131076901,
+      "velocity_rmse_mps": 0.35767679493303883,
+      "visible_detection_recall": null,
+      "occluded_track_coverage": 0.9806451612903225
+    },
+    "pedestrian_2": {
+      "frames": 1240,
+      "visible_frames": 0,
+      "visible_detection_matches": 0,
+      "track_matches": 1240,
+      "occluded_track_matches": 1240,
+      "id_switches": 0,
+      "fragmentations": 0,
+      "position_rmse_m": 0.1333850316834044,
+      "velocity_rmse_mps": 0.33303228433372545,
+      "visible_detection_recall": null,
+      "occluded_track_coverage": 1.0
+    }
+  }
+}

@@ -1,0 +1,13 @@
+event_index,timestamp,sensor,track_id,event,confirmed
+191,5.211,lidar,1,created,False
+191,5.211,lidar,2,created,False
+193,5.244,lidar,1,confirmed,True
+193,5.244,lidar,2,confirmed,True
+193,5.244,lidar,3,created,False
+195,5.277,lidar,3,confirmed,True
+195,5.277,lidar,4,created,False
+195,5.277,lidar,5,created,False
+197,5.307,lidar,4,confirmed,True
+197,5.307,lidar,5,confirmed,True
+1493,23.436,depth,6,created,False
+1511,23.694,lidar,6,expired,False

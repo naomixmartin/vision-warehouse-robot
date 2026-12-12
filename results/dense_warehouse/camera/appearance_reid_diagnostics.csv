@@ -1,0 +1,3 @@
+timestamp,track_id,cluster_id,gap_s,color_distance,nearest_other_color_distance,displacement_m,spatial_limit_m,reason
+12.534,4,4,0.9000000000000004,0.4224945655240736,0.49379928485902325,0.5074011390054725,2.0000000000000004,eligible
+12.534,4,4,,,,,,recovered

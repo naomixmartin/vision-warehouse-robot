@@ -1,0 +1,80 @@
+{
+  "tracking": {
+    "evaluated_frames": 200,
+    "true_positives": 594,
+    "false_positives": 0,
+    "false_negatives": 6,
+    "precision": 1.0,
+    "recall": 0.99,
+    "f1": 0.9949748743718593,
+    "idtp": 594,
+    "idfp": 0,
+    "idfn": 6,
+    "idf1": 0.9949748743718593,
+    "mota": 0.99,
+    "identity_switches": 0,
+    "fragmentations": 0,
+    "position_rmse_m": 0.3374344365630128,
+    "position_error_p95_m": 0.6268086366574787,
+    "sum_squared_error_m2": 67.63402739328717,
+    "position_match_count": 594,
+    "sensor_supported_frames": 600,
+    "sensor_supported_matches": 594,
+    "sensor_supported_recall": 0.99,
+    "union_supported_frames": 600,
+    "union_supported_matches": 594,
+    "union_supported_recall": 0.99,
+    "objects": {
+      "pedestrian_1": {
+        "present": 200,
+        "matched": 198,
+        "supported": 200,
+        "supported_matched": 198,
+        "identity_switches": 0,
+        "fragmentations": 0,
+        "recall": 0.99,
+        "supported_recall": 0.99
+      },
+      "pedestrian_2": {
+        "present": 200,
+        "matched": 198,
+        "supported": 200,
+        "supported_matched": 198,
+        "identity_switches": 0,
+        "fragmentations": 0,
+        "recall": 0.99,
+        "supported_recall": 0.99
+      },
+      "forklift_1": {
+        "present": 200,
+        "matched": 198,
+        "supported": 200,
+        "supported_matched": 198,
+        "identity_switches": 0,
+        "fragmentations": 0,
+        "recall": 0.99,
+        "supported_recall": 0.99
+      }
+    }
+  },
+  "detections_by_sensor": {
+    "depth": {
+      "evaluated_frames": 200,
+      "true_positives": 600,
+      "false_positives": 0,
+      "false_negatives": 0,
+      "precision": 1.0,
+      "all_present_recall": 1.0,
+      "f1": 1.0
+    }
+  },
+  "processing": {
+    "scope": "DBSCAN and tracking only; excludes background subtraction, back-projection, image loading and appearance extraction",
+    "mean_clustering_ms": 27.52199251498041,
+    "mean_tracking_ms": 1.1483831450277648,
+    "mean_ms": 28.670375660008176,
+    "p95_ms": null,
+    "events": 200,
+    "appearance_reidentifications": 0
+  }
+}

@@ -1,0 +1,128 @@
+{
+  "tracking_frame": "map",
+  "appearance": false,
+  "ground_truth_used": false,
+  "stationary_depth_background": true,
+  "confirmed_track_ids": [
+    1,
+    2
+  ],
+  "processed_events": {
+    "lidar": 1529,
+    "depth": 200
+  },
+  "skipped_lidar_pose": 0,
+  "skipped_depth_pose": 0,
+  "mean_processing_ms_by_sensor": {
+    "depth": 9.211139234994334,
+    "lidar": 3.713047843671688
+  },
+  "camera_to_base": [
+    [
+      2.220446049250313e-16,
+      2.220446049250313e-16,
+      1.0,
+      -0.0370597400000001
+    ],
+    [
+      -1.0,
+      0.0,
+      2.220446049250313e-16,
+      0.0
+    ],
+    [
+      0.0,
+      -1.0,
+      2.220446049250313e-16,
+      0.18588622
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "optical_frame": "oakd_rgb_camera_optical_frame",
+  "fusion_config": {
+    "lidar_config": "/var/folders/xk/814vn5r51578wpdq513ssy2h0000gn/T/warehouse_configs_sftbrofg/lidar.json",
+    "camera_config": "/var/folders/xk/814vn5r51578wpdq513ssy2h0000gn/T/warehouse_configs_sftbrofg/camera.json",
+    "max_age": 1.6,
+    "tentative_age": 0.25,
+    "min_hits": 3,
+    "distance_gate": 0.65,
+    "mahalanobis_gate": 9.21,
+    "acceleration_std": 0.8,
+    "profile": "final_fusion_cd43f15015",
+    "fps": 10
+  },
+  "lidar_config": {
+    "directory": "/Users/naomimartin/Documents/vision-warehouse-robot/data/processed/perception/object_motion_test/camera_coverage",
+    "map": "maps/warehouse.yaml",
+    "map_from_odom": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "static_tolerance": 0.12,
+    "min_points": 3,
+    "center_offset": 0.1,
+    "max_age": 1.2,
+    "max_pose_gap": 0.25,
+    "clustering": "dbscan",
+    "epsilon": 0.6,
+    "dbscan_min_samples": 3,
+    "max_extent": 0,
+    "profile": "final_lidar_d48a54dee6",
+    "debug": false,
+    "distance_gate": 0.65,
+    "mahalanobis_gate": 9.21,
+    "measurement_std": 0.25,
+    "acceleration_std": 0.8,
+    "min_hits": 3,
+    "sparse_min_hits": 6,
+    "tentative_age": 0.2,
+    "tracking_only": false,
+    "no_gif": false,
+    "fps": 12,
+    "speed": 2.0,
+    "ray_filter": true,
+    "track_guided": true,
+    "guide_radius": 0.65,
+    "no_publish": true
+  },
+  "camera_config": {
+    "directory": "/Users/naomimartin/Documents/vision-warehouse-robot/data/processed/perception/object_motion_test/camera_coverage",
+    "depth_tracking": true,
+    "foreground": "depth",
+    "profile": "final_camera_6f86dfa11a",
+    "fps": 10,
+    "depth_epsilons": [
+      0.4
+    ],
+    "depth_threshold": 0.15,
+    "depth_stride": 2,
+    "depth_min_samples": 5,
+    "depth_min_points": 50,
+    "max_sync_gap": 0.05,
+    "max_age": 1.6,
+    "depth_min_hits": 3,
+    "depth_tentative_age": 0.25,
+    "depth_distance_gate": 0.65,
+    "depth_mahalanobis_gate": 9.21,
+    "depth_measurement_std": 0.15,
+    "depth_acceleration_std": 0.8,
+    "appearance": true,
+    "appearance_weight": 0.5,
+    "appearance_gate": 0.7,
+    "reid_gate": 0.7,
+    "reid_margin": 0.05,
+    "reid_age": 5.0,
+    "reid_speed": 1.5,
+    "diagnostics": false,
+    "depth_diagnostics": false,
+    "no_publish": true
+  },
+  "depth_centroid_offset_m": 0.0,
+  "preview_frames": 200
+}

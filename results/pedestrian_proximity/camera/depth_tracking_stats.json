@@ -1,0 +1,13 @@
+{
+  "coordinate_frame": "camera_optical_XZ",
+  "confirmed_track_ids": [
+    1
+  ],
+  "confirmed_track_observations": 198,
+  "matched_observations": 198,
+  "processed_frames": 200,
+  "mean_tracking_ms": 0.4003156899671012,
+  "ground_truth_used": false,
+  "appearance_reidentifications": 0,
+  "reid_diagnostic_counts": {}
+}

@@ -1,0 +1,77 @@
+{
+  "tracking": {
+    "evaluated_frames": 200,
+    "true_positives": 597,
+    "false_positives": 0,
+    "false_negatives": 3,
+    "precision": 1.0,
+    "recall": 0.995,
+    "f1": 0.9974937343358395,
+    "idtp": 597,
+    "idfp": 0,
+    "idfn": 3,
+    "idf1": 0.9974937343358395,
+    "mota": 0.995,
+    "identity_switches": 0,
+    "fragmentations": 0,
+    "position_rmse_m": 0.48176887225717,
+    "position_error_p95_m": 0.8642021206471642,
+    "sum_squared_error_m2": 138.5644440267394,
+    "position_match_count": 597,
+    "sensor_supported_frames": 586,
+    "sensor_supported_matches": 583,
+    "sensor_supported_recall": 0.9948805460750854,
+    "union_supported_frames": 600,
+    "union_supported_matches": 597,
+    "union_supported_recall": 0.995,
+    "objects": {
+      "pedestrian_1": {
+        "present": 200,
+        "matched": 197,
+        "supported": 186,
+        "supported_matched": 183,
+        "identity_switches": 0,
+        "fragmentations": 0,
+        "recall": 0.985,
+        "supported_recall": 0.9838709677419355
+      },
+      "pedestrian_2": {
+        "present": 200,
+        "matched": 200,
+        "supported": 200,
+        "supported_matched": 200,
+        "identity_switches": 0,
+        "fragmentations": 0,
+        "recall": 1.0,
+        "supported_recall": 1.0
+      },
+      "forklift_1": {
+        "present": 200,
+        "matched": 200,
+        "supported": 200,
+        "supported_matched": 200,
+        "identity_switches": 0,
+        "fragmentations": 0,
+        "recall": 1.0,
+        "supported_recall": 1.0
+      }
+    }
+  },
+  "detections_by_sensor": {
+    "lidar": {
+      "evaluated_frames": 1240,
+      "true_positives": 3581,
+      "false_positives": 0,
+      "false_negatives": 139,
+      "precision": 1.0,
+      "all_present_recall": 0.9626344086021505,
+      "f1": 0.9809615121216272
+    }
+  },
+  "processing": {
+    "scope": "LiDAR detector and tracker per valid scan",
+    "mean_ms": 7.782777686150848,
+    "p95_ms": 8.556413200221867,
+    "events": 1523
+  }
+}

@@ -1,0 +1,129 @@
+{
+  "scenarios": [
+    "20261210_000457",
+    "pedestrian_crossing",
+    "pedestrian_crossing_identical",
+    "pedestrian_proximity",
+    "forklift_occlusion",
+    "camera_coverage",
+    "dense_warehouse"
+  ],
+  "methods": {
+    "lidar": {
+      "true_positives": 3393,
+      "false_positives": 0,
+      "false_negatives": 207,
+      "idtp": 3393,
+      "idfp": 0,
+      "idfn": 207,
+      "identity_switches": 0,
+      "fragmentations": 0,
+      "sum_squared_error_m2": 379.6551467341808,
+      "position_match_count": 3393,
+      "sensor_supported_frames": 3331,
+      "sensor_supported_matches": 3325,
+      "union_supported_frames": 3449,
+      "union_supported_matches": 3389,
+      "evaluated_frames": 1400,
+      "precision": 1.0,
+      "recall": 0.9425,
+      "f1": 0.9703989703989704,
+      "idf1": 0.9703989703989704,
+      "mota": 0.9425,
+      "position_rmse_m": 0.3345050787745375,
+      "sensor_supported_recall": 0.9981987391173822,
+      "union_supported_recall": 0.9826036532328211
+    },
+    "camera": {
+      "true_positives": 3248,
+      "false_positives": 25,
+      "false_negatives": 352,
+      "idtp": 3205,
+      "idfp": 68,
+      "idfn": 395,
+      "identity_switches": 1,
+      "fragmentations": 38,
+      "sum_squared_error_m2": 238.74590313801497,
+      "position_match_count": 3248,
+      "sensor_supported_frames": 3440,
+      "sensor_supported_matches": 3189,
+      "union_supported_frames": 3449,
+      "union_supported_matches": 3197,
+      "evaluated_frames": 1400,
+      "precision": 0.9923617476321418,
+      "recall": 0.9022222222222223,
+      "f1": 0.9451476793248945,
+      "idf1": 0.9326349483486105,
+      "mota": 0.895,
+      "position_rmse_m": 0.2711189997950742,
+      "sensor_supported_recall": 0.9270348837209302,
+      "union_supported_recall": 0.9269353435778487
+    },
+    "fusion": {
+      "true_positives": 3484,
+      "false_positives": 20,
+      "false_negatives": 116,
+      "idtp": 3445,
+      "idfp": 59,
+      "idfn": 155,
+      "identity_switches": 3,
+      "fragmentations": 4,
+      "sum_squared_error_m2": 315.58769433371174,
+      "position_match_count": 3484,
+      "sensor_supported_frames": 3449,
+      "sensor_supported_matches": 3427,
+      "union_supported_frames": 3449,
+      "union_supported_matches": 3427,
+      "evaluated_frames": 1400,
+      "precision": 0.9942922374429224,
+      "recall": 0.9677777777777777,
+      "f1": 0.9808558558558559,
+      "idf1": 0.9698761261261262,
+      "mota": 0.9613888888888888,
+      "position_rmse_m": 0.30096843990349303,
+      "sensor_supported_recall": 0.993621339518701,
+      "union_supported_recall": 0.993621339518701
+    }
+  },
+  "detections_by_method_and_sensor": {
+    "camera": {
+      "depth": {
+        "true_positives": 3127,
+        "false_positives": 1,
+        "false_negatives": 473,
+        "precision": 0.9996803069053708,
+        "all_present_recall": 0.8686111111111111,
+        "f1": 0.9295481569560048
+      }
+    },
+    "fusion": {
+      "depth": {
+        "true_positives": 3127,
+        "false_positives": 1,
+        "false_negatives": 473,
+        "precision": 0.9996803069053708,
+        "all_present_recall": 0.8686111111111111,
+        "f1": 0.9295481569560048
+      },
+      "lidar": {
+        "true_positives": 20451,
+        "false_positives": 0,
+        "false_negatives": 1871,
+        "precision": 1.0,
+        "all_present_recall": 0.9161813457575486,
+        "f1": 0.9562574521310172
+      }
+    },
+    "lidar": {
+      "lidar": {
+        "true_positives": 20443,
+        "false_positives": 0,
+        "false_negatives": 1879,
+        "precision": 1.0,
+        "all_present_recall": 0.9158229549323538,
+        "f1": 0.9560622003975213
+      }
+    }
+  },
+  "aggregation": "Micro-averaged counts over shared evaluation frames; identity assignment is solved independently per scenario. RMSE pooled from matched squared errors."
+}

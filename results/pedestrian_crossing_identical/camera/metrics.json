@@ -1,0 +1,70 @@
+{
+  "tracking": {
+    "evaluated_frames": 200,
+    "true_positives": 396,
+    "false_positives": 0,
+    "false_negatives": 4,
+    "precision": 1.0,
+    "recall": 0.99,
+    "f1": 0.9949748743718593,
+    "idtp": 396,
+    "idfp": 0,
+    "idfn": 4,
+    "idf1": 0.9949748743718593,
+    "mota": 0.99,
+    "identity_switches": 0,
+    "fragmentations": 0,
+    "position_rmse_m": 0.12782449658649697,
+    "position_error_p95_m": 0.1700034589548579,
+    "sum_squared_error_m2": 6.470284363326185,
+    "position_match_count": 396,
+    "sensor_supported_frames": 400,
+    "sensor_supported_matches": 396,
+    "sensor_supported_recall": 0.99,
+    "union_supported_frames": 400,
+    "union_supported_matches": 396,
+    "union_supported_recall": 0.99,
+    "objects": {
+      "pedestrian_1": {
+        "present": 200,
+        "matched": 198,
+        "supported": 200,
+        "supported_matched": 198,
+        "identity_switches": 0,
+        "fragmentations": 0,
+        "recall": 0.99,
+        "supported_recall": 0.99
+      },
+      "pedestrian_2": {
+        "present": 200,
+        "matched": 198,
+        "supported": 200,
+        "supported_matched": 198,
+        "identity_switches": 0,
+        "fragmentations": 0,
+        "recall": 0.99,
+        "supported_recall": 0.99
+      }
+    }
+  },
+  "detections_by_sensor": {
+    "depth": {
+      "evaluated_frames": 200,
+      "true_positives": 366,
+      "false_positives": 0,
+      "false_negatives": 34,
+      "precision": 1.0,
+      "all_present_recall": 0.915,
+      "f1": 0.9556135770234987
+    }
+  },
+  "processing": {
+    "scope": "DBSCAN and tracking only; excludes background subtraction, back-projection, image loading and appearance extraction",
+    "mean_clustering_ms": 18.541294250026112,
+    "mean_tracking_ms": 0.7941827050490247,
+    "mean_ms": 19.335476955075137,
+    "p95_ms": null,
+    "events": 200,
+    "appearance_reidentifications": 0
+  }
+}

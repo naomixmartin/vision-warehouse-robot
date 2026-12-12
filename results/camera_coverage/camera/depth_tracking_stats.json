@@ -1,0 +1,17 @@
+{
+  "coordinate_frame": "camera_optical_XZ",
+  "confirmed_track_ids": [
+    1,
+    2
+  ],
+  "confirmed_track_observations": 392,
+  "matched_observations": 374,
+  "processed_frames": 200,
+  "mean_tracking_ms": 0.7145280349413952,
+  "ground_truth_used": false,
+  "appearance_reidentifications": 1,
+  "reid_diagnostic_counts": {
+    "eligible": 1,
+    "recovered": 1
+  }
+}

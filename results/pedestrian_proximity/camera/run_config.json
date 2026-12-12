@@ -1,0 +1,32 @@
+{
+  "directory": "/Users/naomimartin/Documents/vision-warehouse-robot/data/processed/perception/object_motion_test/pedestrian_proximity",
+  "depth_tracking": true,
+  "foreground": "depth",
+  "profile": "final_camera_8ecd45ba8f",
+  "fps": 10,
+  "depth_epsilons": [
+    0.4
+  ],
+  "depth_threshold": 0.15,
+  "depth_stride": 2,
+  "depth_min_samples": 5,
+  "depth_min_points": 50,
+  "max_sync_gap": 0.05,
+  "max_age": 1.6,
+  "depth_min_hits": 3,
+  "depth_tentative_age": 0.25,
+  "depth_distance_gate": 0.65,
+  "depth_mahalanobis_gate": 9.21,
+  "depth_measurement_std": 0.15,
+  "depth_acceleration_std": 0.8,
+  "appearance": true,
+  "appearance_weight": 0.5,
+  "appearance_gate": 0.7,
+  "reid_gate": 0.7,
+  "reid_margin": 0.05,
+  "reid_age": 5.0,
+  "reid_speed": 1.5,
+  "diagnostics": false,
+  "depth_diagnostics": false,
+  "no_publish": true
+}

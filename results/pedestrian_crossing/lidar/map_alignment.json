@@ -1,0 +1,10 @@
+{
+  "background_frames": 187,
+  "valid_background_returns": 79475,
+  "static_fraction": 0.9576470588235294,
+  "foreground_fraction": 0.004705882352941176,
+  "unknown_fraction": 0.002352941176470588,
+  "ray_rejected_fraction": 0.03529411764705882,
+  "ray_rejected_background_returns": 2805,
+  "ray_rejected_motion_returns": 21130
+}

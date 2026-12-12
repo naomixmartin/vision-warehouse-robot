@@ -1,0 +1,92 @@
+{
+  "evaluated_frames": 1240,
+  "skipped_motion_frames": 0,
+  "match_gate_m": 0.45,
+  "visibility_min_beams": 3,
+  "visibility_hit_tolerance_m": 0.06,
+  "detection_visible_only": {
+    "true_positives": 3,
+    "false_positives": 5968,
+    "false_negatives": 1240,
+    "precision": 0.0005024284039524368,
+    "recall": 0.002413515687851971
+  },
+  "tracking_all_present_objects": {
+    "true_positives": 4947,
+    "false_positives": 1253,
+    "false_negatives": 1253,
+    "precision": 0.7979032258064516,
+    "recall": 0.7979032258064516
+  },
+  "position_rmse_m": 0.1368656017823278,
+  "velocity_rmse_mps": 0.5097055391736338,
+  "id_switches": 0,
+  "fragmentations": 2,
+  "objects": {
+    "pedestrian_1": {
+      "frames": 1240,
+      "visible_frames": 1,
+      "visible_detection_matches": 1,
+      "track_matches": 1240,
+      "occluded_track_matches": 1239,
+      "id_switches": 0,
+      "fragmentations": 0,
+      "position_rmse_m": 0.1209695192210432,
+      "velocity_rmse_mps": 0.46611446356022473,
+      "visible_detection_recall": 1.0,
+      "occluded_track_coverage": 1.0
+    },
+    "pedestrian_2": {
+      "frames": 1240,
+      "visible_frames": 2,
+      "visible_detection_matches": 2,
+      "track_matches": 1240,
+      "occluded_track_matches": 1238,
+      "id_switches": 0,
+      "fragmentations": 0,
+      "position_rmse_m": 0.1278801032557761,
+      "velocity_rmse_mps": 0.5476235764408303,
+      "visible_detection_recall": 1.0,
+      "occluded_track_coverage": 1.0
+    },
+    "pedestrian_3": {
+      "frames": 1240,
+      "visible_frames": 0,
+      "visible_detection_matches": 0,
+      "track_matches": 1240,
+      "occluded_track_matches": 1240,
+      "id_switches": 0,
+      "fragmentations": 0,
+      "position_rmse_m": 0.13390898426611234,
+      "velocity_rmse_mps": 0.42418114006692426,
+      "visible_detection_recall": null,
+      "occluded_track_coverage": 1.0
+    },
+    "pedestrian_4": {
+      "frames": 1240,
+      "visible_frames": 0,
+      "visible_detection_matches": 0,
+      "track_matches": 1227,
+      "occluded_track_matches": 1227,
+      "id_switches": 0,
+      "fragmentations": 2,
+      "position_rmse_m": 0.16151569755682438,
+      "velocity_rmse_mps": 0.5856510553674867,
+      "visible_detection_recall": null,
+      "occluded_track_coverage": 0.989516129032258
+    },
+    "forklift_1": {
+      "frames": 1240,
+      "visible_frames": 1240,
+      "visible_detection_matches": 0,
+      "track_matches": 0,
+      "occluded_track_matches": 0,
+      "id_switches": 0,
+      "fragmentations": 0,
+      "position_rmse_m": null,
+      "velocity_rmse_mps": null,
+      "visible_detection_recall": 0.0,
+      "occluded_track_coverage": null
+    }
+  }
+}
