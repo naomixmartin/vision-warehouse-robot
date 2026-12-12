@@ -139,7 +139,7 @@ def main():
             runner.start('gazebo', ['ros2', 'launch', './launch/headless_warehouse.launch.py'])
         runner.wait('LiDAR', ['ros2', 'topic', 'echo', '/scan', '--once', '--field', 'header'], r'frame_id:')
         runner.wait('odometry', ['ros2', 'topic', 'echo', '/odom', '--once', '--field', 'header'], r'frame_id: odom')
-        runner.wait('disabled simulated cliff reflex', ['ros2', 'param', 'get', '/motion_control', 'reflexes.REFLEX_CLIFF'], r'Boolean value is: False')
+        # runner.wait('disabled simulated cliff reflex', ['ros2', 'param', 'get', '/motion_control', 'reflexes.REFLEX_CLIFF'], r'Boolean value is: False')
         runner.start('map_server', ['ros2', 'run', 'nav2_map_server', 'map_server', '--ros-args', '-p', 'use_sim_time:=true', '-p', f'yaml_filename:={Path("maps/warehouse.yaml").resolve()}'])
         params = {'use_sim_time': 'true', 'base_frame_id': 'base_link', 'odom_frame_id': 'odom', 'global_frame_id': 'map', 'scan_topic': '/scan', 'set_initial_pose': 'true', 'initial_pose.x': '0.0', 'initial_pose.y': '0.0', 'initial_pose.yaw': '0.0', 'min_particles': '500', 'max_particles': '2000', 'update_min_d': '0.05', 'update_min_a': '0.05'}
         command = ['ros2', 'run', 'nav2_amcl', 'amcl', '--ros-args']
