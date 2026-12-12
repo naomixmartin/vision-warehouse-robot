@@ -27,5 +27,8 @@
   "no_gif": false,
   "fps": 12,
   "speed": 2.0,
-  "publish_results": "results/lidar_tracking"
+  "publish_results": "results/lidar_tracking",
+  "ray_filter": true,
+  "track_guided": true,
+  "guide_radius": 0.65
 }

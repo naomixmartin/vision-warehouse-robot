@@ -128,10 +128,84 @@ def blocked_rays(occupancy_map, origin, points, tolerance):
     return np.any(occupied.reshape(len(points), -1) & (samples[None, :] < limits[:, None]), axis=1)
 
 
+def cluster_center(cluster, origin, center_offset):
+    """Estimate a center from a visible surface and the sensor direction."""
+    surface = cluster.mean(axis=0)
+    direction = surface - origin
+    return surface + center_offset * direction / max(np.linalg.norm(direction), 1e-9)
+
+
+def refine_clusters(clusters, predictions, origin, center_offset=0.10, min_points=3, guide_radius=0.65, min_separation=0.35, min_gap=0.12, extent_padding=0.40):
+    """Split supported merged clusters and reunite plausible extended-object fragments."""
+    events = []
+    if not clusters or not predictions:
+        return clusters, events
+    positions = np.asarray([track['position'] for track in predictions], dtype=float)
+    directions = positions - origin
+    seeds = positions - center_offset * directions / np.maximum(np.linalg.norm(directions, axis=1, keepdims=True), 1e-9)
+    # each track must have point support, not merely be close to a cluster centroid
+    supports = [np.linalg.norm(cluster[:, None, :] - seeds[None, :, :], axis=2).min(axis=0) <= guide_radius for cluster, _ in clusters]
+    support_counts = np.sum(supports, axis=0)
+    refined = []
+    for (cluster, sparse), support in zip(clusters, supports):
+        candidates = np.flatnonzero(support & (support_counts == 1))
+        # only split when exactly two tracks have exclusive support in this cluster
+        if not sparse and len(candidates) == 2 and support.sum() == 2 and len(cluster) >= 2 * min_points:
+            first, second = candidates
+            separation = np.linalg.norm(seeds[first] - seeds[second])
+            if separation >= min_separation:
+                distances = np.linalg.norm(cluster[:, None, :] - seeds[candidates][None, :, :], axis=2)
+                labels = np.argmin(distances, axis=1)
+                groups = [cluster[labels == index] for index in range(2)]
+                if all(len(group) >= min_points for group in groups):
+                    centers = np.array([cluster_center(group, origin, center_offset) for group in groups])
+                    gap = np.linalg.norm(groups[0][:, None, :] - groups[1][None, :, :], axis=2).min()
+                    errors = np.linalg.norm(centers - positions[candidates], axis=1)
+                    if gap >= min_gap and np.linalg.norm(centers[0] - centers[1]) >= min_separation and np.all(errors <= guide_radius):
+                        refined.extend((group, False) for group in groups)
+                        events.append({'action': 'split', 'track_ids': f"{predictions[first]['track_id']};{predictions[second]['track_id']}", 'input_clusters': 1, 'output_clusters': 2, 'point_count': len(cluster), 'gap_m': float(gap)})
+                        continue
+        refined.append((cluster, sparse))
+
+    # only a previously extended track may claim multiple fragments; never merge across competing tracks
+    consumed = set()
+    merged = []
+    for index, track in enumerate(predictions):
+        extent = track.get('extent')
+        if extent is None or np.linalg.norm(extent) < 0.90:
+            continue
+        # use the prior measured extent, with modest tolerance, around the predicted surface
+        half_extent = np.asarray(extent) / 2 + extent_padding
+        candidates = []
+        for j, (cluster, sparse) in enumerate(refined):
+            if j in consumed or sparse or not np.all(np.abs(cluster - seeds[index]) <= half_extent):
+                continue
+            nearby = np.linalg.norm(cluster[:, None, :] - seeds[None, :, :], axis=2).min(axis=0) <= guide_radius
+            nearby[index] = False
+            if not nearby.any():
+                candidates.append(j)
+        if len(candidates) != 2:
+            continue
+        first, second = [refined[j][0] for j in candidates]
+        combined = np.concatenate([first, second])
+        gap = np.linalg.norm(first[:, None, :] - second[None, :, :], axis=2).min()
+        if gap > 0.90 or np.any(np.ptp(combined, axis=0) > extent + extent_padding) or np.linalg.norm(cluster_center(combined, origin, center_offset) - positions[index]) > guide_radius:
+            continue
+        # require the combined measurement to be more consistent with the prior center
+        combined_error = np.linalg.norm(cluster_center(combined, origin, center_offset) - positions[index])
+        individual_errors = [np.linalg.norm(cluster_center(group, origin, center_offset) - positions[index]) for group in (first, second)]
+        if combined_error >= min(individual_errors):
+            continue
+        consumed.update(candidates)
+        merged.append((combined, False))
+        events.append({'action': 'merge', 'track_ids': str(track['track_id']), 'input_clusters': 2, 'output_clusters': 1, 'point_count': len(combined), 'gap_m': float(gap)})
+    return [item for j, item in enumerate(refined) if j not in consumed] + merged, events
+
+
 class LidarDetector:
     """Detect unexpected clusters in a static occupancy map."""
 
-    def __init__(self, occupancy_map, tolerance=0.12, min_points=3, center_offset=0.10, max_extent=1.5, clustering="adaptive", epsilon=0.40, dbscan_min_samples=3, ray_filter=False):
+    def __init__(self, occupancy_map, tolerance=0.12, min_points=3, center_offset=0.10, max_extent=1.5, clustering="adaptive", epsilon=0.40, dbscan_min_samples=3, ray_filter=False, track_guided=False, guide_radius=0.65):
         self.map = occupancy_map
         self.tolerance = tolerance
         self.min_points = min_points
@@ -141,11 +215,14 @@ class LidarDetector:
         self.epsilon = epsilon
         self.dbscan_min_samples = dbscan_min_samples
         self.ray_filter = ray_filter
+        self.track_guided = track_guided
+        self.guide_radius = guide_radius
+        self.last_refinement_events = []
         self.last_ray_rejected = np.empty(0, dtype=bool)
         if clustering not in ("adaptive", "dbscan", "two-stage"):
             raise ValueError("Unknown clustering method")
 
-    def detect(self, ranges, scan_params, robot_pose, lidar_pose):
+    def detect(self, ranges, scan_params, robot_pose, lidar_pose, predictions=None):
         """Return detections and point classifications for a single scan."""
         points, indices, distances, sensor_pose = scan_geometry(ranges, scan_params, robot_pose, lidar_pose)
         foreground, static, unknown = self.map.classify(points, self.tolerance)
@@ -160,6 +237,9 @@ class LidarDetector:
             clusters = [(cluster, False) for cluster in dbscan_clusters(points[foreground], self.epsilon, self.dbscan_min_samples, self.min_points)]
         else:
             clusters = [(cluster, False) for cluster in cluster_points(points[foreground], indices[foreground], distances[foreground], len(ranges), scan_params['angle_increment'], min_points=self.min_points)]
+        self.last_refinement_events = []
+        if self.track_guided and predictions:
+            clusters, self.last_refinement_events = refine_clusters(clusters, predictions, sensor_pose[:2], self.center_offset, self.min_points, self.guide_radius)
         detections = []
 
         for cluster, sparse in clusters:

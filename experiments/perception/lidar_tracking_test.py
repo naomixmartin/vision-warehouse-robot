@@ -138,7 +138,7 @@ def save_background_diagnostics(output, phases, valid, foreground_counts, static
         print('Warning: many empty-scene points fall in mapped free space. Check map alignment or obstacle tolerance before interpreting tracking scores.')
 
 
-def run_tracking(directory, map_path, map_from_odom, tolerance, min_points, center_offset, max_age, max_pose_gap, clustering="adaptive", epsilon=0.40, dbscan_min_samples=3, max_extent=1.5, profile="lidar_tracking", debug=False, distance_gate=0.65, mahalanobis_gate=9.21, measurement_std=0.12, acceleration_std=0.8, min_hits=3, tentative_age=0.2, sparse_min_hits=6, ray_filter=False):
+def run_tracking(directory, map_path, map_from_odom, tolerance, min_points, center_offset, max_age, max_pose_gap, clustering="adaptive", epsilon=0.40, dbscan_min_samples=3, max_extent=1.5, profile="lidar_tracking", debug=False, distance_gate=0.65, mahalanobis_gate=9.21, measurement_std=0.12, acceleration_std=0.8, min_hits=3, tentative_age=0.2, sparse_min_hits=6, ray_filter=False, track_guided=False, guide_radius=0.65):
     """Run offline map-based detection and multi-object tracking."""
     directory = Path(directory)
     map_path = Path(map_path).resolve()
@@ -146,7 +146,7 @@ def run_tracking(directory, map_path, map_from_odom, tolerance, min_points, cent
     output.mkdir(parents=True, exist_ok=True)
 
     occupancy_map = StaticOccupancyMap(map_path)
-    detector = LidarDetector(occupancy_map, tolerance=tolerance, min_points=min_points, center_offset=center_offset, max_extent=max_extent, clustering=clustering, epsilon=epsilon, dbscan_min_samples=dbscan_min_samples, ray_filter=ray_filter)
+    detector = LidarDetector(occupancy_map, tolerance=tolerance, min_points=min_points, center_offset=center_offset, max_extent=max_extent, clustering=clustering, epsilon=epsilon, dbscan_min_samples=dbscan_min_samples, ray_filter=ray_filter, track_guided=track_guided, guide_radius=guide_radius)
     tracker_class = DiagnosticTracker if debug else MultiObjectTracker
     tracker = tracker_class(max_age=max_age, distance_gate=distance_gate, mahalanobis_gate=mahalanobis_gate, measurement_std=measurement_std, acceleration_std=acceleration_std, min_hits=min_hits, tentative_age=tentative_age, sparse_min_hits=sparse_min_hits)
     ranges, timestamps, phases, odom_poses, valid, scan_params, lidar_pose = load_recordings(directory, max_pose_gap)
@@ -155,6 +155,7 @@ def run_tracking(directory, map_path, map_from_odom, tolerance, min_points, cent
 
     map_poses = np.array([compose_pose(map_from_odom, pose) for pose in odom_poses])
     detection_table = []
+    refinement_table = []
     track_table = []
     all_points, all_classes = [], []
     offsets = [0]
@@ -171,7 +172,9 @@ def run_tracking(directory, map_path, map_from_odom, tolerance, min_points, cent
             continue
 
         start = time.perf_counter()
-        detections, points, foreground, static, unknown = detector.detect(ranges[frame], scan_params, map_poses[frame], lidar_pose)
+        predictions = tracker.predicted_tracks(float(timestamp)) if track_guided else None
+        detections, points, foreground, static, unknown = detector.detect(ranges[frame], scan_params, map_poses[frame], lidar_pose, predictions=predictions)
+        refinement_table.extend({'frame': frame, 'timestamp': timestamp, **event} for event in detector.last_refinement_events)
         tracks = tracker.update_frame(detections, float(timestamp), frame, phases[frame]) if debug else tracker.update(detections, float(timestamp))
         latencies.append(time.perf_counter() - start)
 
@@ -191,6 +194,9 @@ def run_tracking(directory, map_path, map_from_odom, tolerance, min_points, cent
         unknown_counts[frame] = unknown.sum()
         rejected_counts[frame] = detector.last_ray_rejected.sum()
 
+    if track_guided:
+        pd.DataFrame(refinement_table, columns=['frame', 'timestamp', 'action', 'track_ids', 'input_clusters', 'output_clusters', 'point_count', 'gap_m']).to_csv(output / 'cluster_refinement.csv', index=False)
+        print(f'Cluster refinement events: {len(refinement_table)}')
     pd.DataFrame(detection_table, columns=DETECTION_FIELDS).to_csv(output / 'detections.csv', index=False)
     pd.DataFrame(track_table, columns=TRACK_FIELDS).to_csv(output / 'tracks.csv', index=False)
     np.savez_compressed(output / 'observations.npz', points=np.concatenate(all_points), classes=np.concatenate(all_classes), offsets=offsets, timestamps=timestamps, phases=phases, robot_poses=map_poses, valid=valid, ranges=ranges)
@@ -200,6 +206,10 @@ def run_tracking(directory, map_path, map_from_odom, tolerance, min_points, cent
         'map_from_odom': list(map_from_odom),
         'static_tolerance_m': tolerance,
         'ray_filter': ray_filter,
+        'track_guided': track_guided,
+        'guide_radius_m': guide_radius,
+        'refinement_splits': sum(event['action'] == 'split' for event in refinement_table),
+        'refinement_merges': sum(event['action'] == 'merge' for event in refinement_table),
         'min_cluster_points': min_points,
         'center_offset_m': center_offset,
         'clustering': clustering,
@@ -240,6 +250,9 @@ def main():
     parser.add_argument('--publish-results', type=Path, help='Copy final GIF, settings and metrics to this directory')
     parser.add_argument('--map', default='maps/warehouse.yaml')
     parser.add_argument('--map-from-odom', nargs=3, type=float, default=[0.0, 0.0, 0.0], metavar=('X', 'Y', 'YAW'))
+    parser.add_argument('--track-guided', action='store_true', help='Refine ambiguous clusters using recent confirmed track predictions')
+    parser.add_argument('--guide-radius', type=float, default=0.65, help='Maximum distance for track-guided support in meters')
+    parser.add_argument('--no-publish', action='store_true', help='Do not publish results even if configured')
     parser.add_argument('--ray-filter', action='store_true', help='Reject foreground returns behind occupied map cells')
     parser.add_argument('--static-tolerance', type=float, default=0.12)
     parser.add_argument('--min-points', type=int, default=3)
@@ -280,11 +293,17 @@ def main():
     args = parser.parse_args()
     if args.directory is None:
         parser.error('Provide an experiment directory or a configuration containing directory')
+    if args.no_publish:
+        args.publish_results = None
+    if not np.isfinite(args.guide_radius) or args.guide_radius <= 0:
+        parser.error('Invalid track guidance radius')
     if args.publish_results and (args.tracking_only or args.no_gif):
         parser.error('Publishing final results requires evaluation and GIF export')
     if not np.isfinite(args.epsilon) or args.epsilon <= 0 or args.dbscan_min_samples < 1 or not np.isfinite(args.max_extent) or args.max_extent < 0:
         parser.error('Invalid clustering parameters')
     profile = args.profile or ('lidar_tracking' if args.clustering == 'adaptive' else 'lidar_tracking_' + args.clustering.replace('-', '_'))
+    if args.track_guided and args.profile is None:
+        profile += '_guided'
     if Path(profile).name != profile or profile in ('.', '..'):
         parser.error('Profile must be a single directory name')
     if args.static_tolerance < 0 or args.min_points < 1 or args.center_offset < 0 or args.max_age <= 0 or args.max_pose_gap <= 0:
@@ -294,7 +313,7 @@ def main():
     if any(not np.isfinite(value) or value <= 0 for value in positive) or args.min_hits < 1 or args.sparse_min_hits < args.min_hits or args.fps < 1:
         parser.error('Invalid tracker or GIF parameters')
 
-    run_tracking(args.directory, args.map, args.map_from_odom, args.static_tolerance, args.min_points, args.center_offset, args.max_age, args.max_pose_gap, args.clustering, args.epsilon, args.dbscan_min_samples, args.max_extent or None, profile, args.debug, args.distance_gate, args.mahalanobis_gate, args.measurement_std, args.acceleration_std, args.min_hits, args.tentative_age, args.sparse_min_hits, args.ray_filter)
+    run_tracking(args.directory, args.map, args.map_from_odom, args.static_tolerance, args.min_points, args.center_offset, args.max_age, args.max_pose_gap, args.clustering, args.epsilon, args.dbscan_min_samples, args.max_extent or None, profile, args.debug, args.distance_gate, args.mahalanobis_gate, args.measurement_std, args.acceleration_std, args.min_hits, args.tentative_age, args.sparse_min_hits, args.ray_filter, args.track_guided, args.guide_radius)
     output = Path(args.directory) / profile
     settings_path = output / 'tracking_settings.json'
     settings = json.loads(settings_path.read_text())
