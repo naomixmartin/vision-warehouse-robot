@@ -9,27 +9,58 @@ import uuid
 
 import numpy as np
 from robotics.lidar_detection import LidarDetector
-from robotics.moving_perception import AppearanceLidarTracker, attach_appearance, decode_image
+from robotics.moving_perception import AppearanceLidarTracker, MotionVerifier, attach_appearance, decode_image
 from robotics.object_scenario import ObjectScenario, load_scenario, write_json
 
 
+def clear_segment(static_map, start, end, clearance=0.35):
+    """Check a straight segment against known free cells and static clearance."""
+    points = np.linspace(start[:2], end[:2], max(2, int(np.linalg.norm(np.asarray(end[:2])-start[:2]) / (static_map.resolution/2))+1))
+    rows, cols, valid = static_map.world_to_grid(points)
+    return bool(valid.all() and static_map.free[rows, cols].all() and (static_map.obstacle_distance[rows, cols] >= clearance).all())
+
+
 def default_pedestrians(static_map, goal):
-    """Choose two free parallel pedestrian paths along the verified negative-X corridor."""
+    """Choose two staggered approaching pedestrians on free parallel lanes."""
     if abs(goal[1]) > 0.1 or goal[0] > -1.8:
         raise ValueError('Default pedestrian scene requires a negative-X goal; provide --scenario for other routes')
     objects = []
     for i, side in enumerate((1, -1)):
+        # stagger arrival times and keep the robot corridor clear
+        starts = (goal[0]+0.35+0.55*i, goal[0]-0.15+0.35*i, goal[0]-0.5) if goal[0] <= -3 else (goal[0]-0.5,)
+        ends = (-0.75, -0.9)
+        found = False
         for offset in (0.85, 1.05, 1.25, 0.70):
-            start, end = [goal[0]-0.5, side*offset, 1.0], [-0.9, side*offset, 1.0]
-            points = np.linspace(start[:2], end[:2], 100)
-            rows, cols, valid = static_map.world_to_grid(points)
-            if valid.all() and static_map.free[rows, cols].all() and (static_map.obstacle_distance[rows, cols] >= 0.35).all():
-                color = ([0.8, 0.15, 0.15, 1.0], [0.15, 0.35, 0.8, 1.0])[i]
-                objects.append({'id': f'pedestrian_{i+1}', 'kind': 'actor', 'start': start, 'end': end, 'size': [0.6, 0.6, 1.8], 'color': color, 'sweater_color': color, 'speed': 0.45 + 0.1*i, 'start_delay': 0.0, 'animation_speed': 0.65, 'yaw_offset': 0.0, 'scale': 1.0})
+            for start_x in starts:
+                for end_x in ends:
+                    start, end = [start_x, side*offset, 1.0], [end_x, side*offset, 1.0]
+                    if end_x-start_x < 0.8 or not clear_segment(static_map, start, end):
+                        continue
+                    color = ([0.8, 0.15, 0.15, 1.0], [0.15, 0.35, 0.8, 1.0])[i]
+                    objects.append({'id': f'pedestrian_{i+1}', 'kind': 'actor', 'start': start, 'end': end, 'size': [0.6, 0.6, 1.8], 'color': color, 'sweater_color': color, 'speed': 0.38 + 0.10*i, 'start_delay': 0.0, 'animation_speed': 0.65, 'yaw_offset': 0.0, 'scale': 1.0})
+                    found = True
+                    break
+                if found:
+                    break
+            if found:
                 break
     if len(objects) != 2:
         raise RuntimeError('Could not find two clear pedestrian routes beside the navigation corridor; supply --scenario')
     return objects
+
+
+def select_goal(static_map):
+    """Prefer a longer straight corridor with two valid pedestrian lanes."""
+    for x in (-5.0, -4.5, -4.0, -3.5, -3.0, -2.5, -2.0):
+        goal = [x, 0.0]
+        if not clear_segment(static_map, [-0.32, 0.0], goal):
+            continue
+        try:
+            default_pedestrians(static_map, goal)
+        except RuntimeError:
+            continue
+        return goal
+    raise RuntimeError('No validated straight demo corridor found on the static map')
 
 
 class DemoScene:
@@ -78,6 +109,7 @@ class MovingPerception:
         self.node = node
         self.detector = LidarDetector(node.static_map, tolerance=0.12, clustering='dbscan', epsilon=0.6, max_extent=None, ray_filter=True, track_guided=True)
         self.tracker = AppearanceLidarTracker(measurement_std=0.25, acceleration_std=0.8, max_age=1.2, min_hits=3, distance_gate=0.65, mahalanobis_gate=9.21)
+        self.motion = MotionVerifier()
         self.rgb, self.depth = deque(maxlen=12), deque(maxlen=12)
         self.info = None
         self.last = -math.inf
@@ -131,16 +163,16 @@ class MovingPerception:
         else:
             self.camera_skipped += 1
         self.color_detections += sum(d.get('appearance') is not None for d in detections)
-        states = self.tracker.update(detections, t)
+        states = self.motion.update(self.tracker.update(detections, t), t, scan_pose[:2])
         self.processed += 1
         for state in states:
             self.rows.append({'timestamp': t, **state})
-        confirmed = {s['track_id'] for s in states}
+        moving = {s['track_id'] for s in states if s['motion_verified']}
         overlays = []
         for j, detection in enumerate(detections):
             track_id = self.tracker.assignments[j]
-            self.detections.append({'timestamp': t, 'track_id': track_id, 'x': detection['position'][0], 'y': detection['position'][1], 'appearance': detection.get('appearance') is not None, 'camera_box': 'bbox' in detection})
-            if 'bbox' in detection and track_id in confirmed:
+            self.detections.append({'timestamp': t, 'track_id': track_id, 'x': detection['position'][0], 'y': detection['position'][1], 'appearance': detection.get('appearance') is not None, 'camera_box': 'bbox' in detection, 'motion_verified': track_id in moving, 'overlay_displayed': 'bbox' in detection and track_id in moving})
+            if 'bbox' in detection and track_id in moving:
                 overlays.append((track_id, detection['bbox'], detection.get('appearance') is not None))
         if t-self.last_preview >= 0.16:
             self.last_preview = t
@@ -153,9 +185,9 @@ class MovingPerception:
             writer.writeheader(); writer.writerows(rows)
 
     def save(self, output):
-        self.csv(output/'moving_tracks.csv', self.rows, ['timestamp','track_id','x','y','vx','vy','matched','hits','position_std'])
-        self.csv(output/'moving_detections.csv', self.detections, ['timestamp','track_id','x','y','appearance','camera_box'])
-        metrics = {'processed_scans': self.processed, 'synchronized_rgb_frames': self.camera_frames, 'skipped_rgb_frames': self.camera_skipped, 'depth_supported_color_detections': self.color_detections, 'appearance_supported_matches': self.tracker.appearance_matches, 'confirmed_track_ids': len({r['track_id'] for r in self.rows}), 'note': 'Association counts are diagnostics, not accuracy; object ground truth evaluation is not yet integrated.'}
+        self.csv(output/'moving_tracks.csv', self.rows, ['timestamp','track_id','x','y','vx','vy','matched','hits','position_std','motion_verified'])
+        self.csv(output/'moving_detections.csv', self.detections, ['timestamp','track_id','x','y','appearance','camera_box','motion_verified','overlay_displayed'])
+        metrics = {'processed_scans': self.processed, 'synchronized_rgb_frames': self.camera_frames, 'skipped_rgb_frames': self.camera_skipped, 'depth_supported_color_detections': self.color_detections, 'appearance_supported_matches': self.tracker.appearance_matches, 'confirmed_track_ids': len({r['track_id'] for r in self.rows}), 'motion_verified_track_ids': len(self.motion.first_motion), 'motion_verified_ids': sorted(self.motion.first_motion), 'displayed_camera_boxes': sum(r['overlay_displayed'] for r in self.detections), 'note': 'Association counts are diagnostics, not accuracy; object ground truth evaluation is not yet integrated.'}
         (output/'perception_metrics.json').write_text(json.dumps(metrics, indent=2))
         if self.previews:
             self.render(output/'navigation_tracking.gif')
@@ -174,7 +206,10 @@ class MovingPerception:
         image = np.where(m.grid == 1, 0.15, np.where(m.grid == 0, 1.0, 0.65))
         transform = Affine2D().rotate(m.origin[2]).translate(*m.origin[:2])
         route = np.asarray([p[1][:2] for p in self.previews] + [tuple(self.node.args.goal)])
-        low, high = route.min(axis=0)-2.5, route.max(axis=0)+2.5
+        # include every confirmed track in the map view, even outside the route corridor
+        positions = np.asarray([[state['x'], state['y']] for preview in self.previews for state in preview[4]], dtype=float).reshape(-1, 2)
+        bounds = np.vstack((route, positions))
+        low, high = bounds.min(axis=0)-0.8, bounds.max(axis=0)+0.8
         def draw(index):
             t, pose, points, fg, states, rgb, overlays, planned = self.previews[index]
             ax.clear(); camera.clear()
@@ -186,12 +221,13 @@ class MovingPerception:
             ax.scatter(*self.node.args.goal, marker='*', c='tab:green', s=90)
             ax.arrow(pose[0], pose[1], 0.28*math.cos(pose[2]), 0.28*math.sin(pose[2]), width=0.06, color='tab:blue', length_includes_head=True)
             for state in states:
-                key = state['track_id']; color = colors(key % 10)
+                key = state['track_id']; color = colors(key % 10) if state['motion_verified'] else 'gray'
                 x,y = state['x'],state['y']
-                ax.add_patch(Circle((x,y), 0.23, fill=False, color=color, linestyle='-' if state['matched'] else '--', linewidth=2))
-                ax.text(x+0.18,y+0.18,f'ID {key}',color=color,fontsize=9)
-                ax.arrow(x,y,state['vx']*0.4,state['vy']*0.4,color=color,width=0.012,length_includes_head=True)
-            ax.set(xlim=(low[0],high[0]),ylim=(low[1],high[1]),aspect='equal',xlabel='Map x (m)',ylabel='Map y (m)',title='LiDAR tracks and autonomous navigation')
+                ax.add_patch(Circle((x,y), 0.23, fill=False, color=color, linestyle='-' if state['matched'] and state['motion_verified'] else '--', linewidth=2 if state['motion_verified'] else 0.8))
+                ax.text(x+0.18,y+0.18,f'ID {key}' if state['motion_verified'] else f'{key}?',color=color,fontsize=8)
+                if state['motion_verified']:
+                    ax.arrow(x,y,state['vx']*0.4,state['vy']*0.4,color=color,width=0.012,length_includes_head=True)
+            ax.set(xlim=(low[0],high[0]),ylim=(low[1],high[1]),aspect='equal',xlabel='Map x (m)',ylabel='Map y (m)',title='LiDAR: moving IDs; gray = unverified')
             if rgb is not None:
                 camera.imshow(rgb)
                 for key, (x0,y0,x1,y1), color_used in overlays:
@@ -201,9 +237,19 @@ class MovingPerception:
                 camera.set_xlim(0,rgb.shape[1]); camera.set_ylim(rgb.shape[0],0)
             else:
                 camera.text(0.5,0.5,'No synchronized camera frame',ha='center',va='center',transform=camera.transAxes)
-            camera.set_title('Camera: projected LiDAR identities'); camera.axis('off')
+            camera.set_title('Camera: motion-verified LiDAR identities'); camera.axis('off')
             fig.suptitle(f'Simulation time: {t-self.previews[0][0]:.1f} s')
         fig.tight_layout(rect=(0,0,1,0.94))
         fps = max(1,min(6,len(self.previews)/max(0.1,self.previews[-1][0]-self.previews[0][0])))
         FuncAnimation(fig,draw,frames=len(self.previews),interval=1000/fps).save(path,writer=PillowWriter(fps=fps))
         plt.close(fig)
+
+
+if __name__ == '__main__':
+    import argparse
+    from robotics.static_map import StaticOccupancyMap
+    parser = argparse.ArgumentParser(description='Check the map and choose a demo goal before starting Gazebo.')
+    parser.add_argument('--select-goal', action='store_true', required=True)
+    parser.add_argument('--map', default='maps/warehouse.yaml')
+    args = parser.parse_args()
+    print(*select_goal(StaticOccupancyMap(args.map)))
