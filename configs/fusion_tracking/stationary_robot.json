@@ -1,0 +1,12 @@
+{
+  "lidar_config": "configs/lidar_tracking/stationary_robot.json",
+  "camera_config": "configs/camera_tracking/stationary_robot.json",
+  "max_age": 1.6,
+  "tentative_age": 0.25,
+  "min_hits": 3,
+  "distance_gate": 0.65,
+  "mahalanobis_gate": 9.21,
+  "acceleration_std": 0.8,
+  "profile": "fusion_tracking_geometry",
+  "fps": 10
+}

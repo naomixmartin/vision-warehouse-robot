@@ -19,7 +19,7 @@ class Track:
 
     def __init__(self, track_id, detection, timestamp, measurement_std, acceleration_std, min_hits):
         self.id = track_id
-        self.filter = ConstantVelocityKalmanFilter(detection['position'], measurement_std, acceleration_std)
+        self.filter = ConstantVelocityKalmanFilter(detection['position'], detection.get('measurement_std', measurement_std), acceleration_std)
         self.created = timestamp
         self.last_seen = timestamp
         self.hits = 1
@@ -31,7 +31,7 @@ class Track:
 
     def update(self, detection, timestamp, min_hits):
         """Update the filter and confirm a repeatedly observed track."""
-        self.filter.update(detection['position'])
+        self.filter.update(detection['position'], detection.get('measurement_std'))
         if 'extent' in detection:
             extent = np.asarray(detection['extent'], dtype=float)
             self.extent = extent.copy() if self.extent is None else 0.9 * self.extent + 0.1 * extent
@@ -79,7 +79,7 @@ class MultiObjectTracker:
             for j, detection in enumerate(detections):
                 position = detection['position']
                 distance = np.linalg.norm(position - track.filter.state[:2])
-                cost[i, j] = track.filter.mahalanobis_squared(position)
+                cost[i, j] = track.filter.mahalanobis_squared(position, detection.get('measurement_std'))
                 allowed[i, j] = distance <= self.distance_gate and cost[i, j] <= self.mahalanobis_gate
 
         sparse = np.array([detection.get('sparse', False) for detection in detections], dtype=bool)

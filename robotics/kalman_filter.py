@@ -22,24 +22,33 @@ class ConstantVelocityKalmanFilter:
         self.state = transition @ self.state
         self.covariance = transition @ self.covariance @ transition.T + self.acceleration_std ** 2 * noise
 
-    def innovation(self, position):
+    def noise_for(self, measurement_std=None):
+        """Return the default or observation-specific measurement covariance."""
+        if measurement_std is None:
+            return self.measurement_noise
+        if not np.isfinite(measurement_std) or measurement_std <= 0:
+            raise ValueError('Measurement standard deviation must be positive')
+        return np.eye(2) * measurement_std ** 2
+
+    def innovation(self, position, measurement_std=None):
         """Return the measurement residual and its covariance."""
         residual = np.asarray(position) - self.measurement @ self.state
-        covariance = self.measurement @ self.covariance @ self.measurement.T + self.measurement_noise
+        noise = self.noise_for(measurement_std)
+        covariance = self.measurement @ self.covariance @ self.measurement.T + noise
         return residual, covariance
 
-    def mahalanobis_squared(self, position):
+    def mahalanobis_squared(self, position, measurement_std=None):
         """Return the squared normalized innovation distance."""
-        residual, covariance = self.innovation(position)
+        residual, covariance = self.innovation(position, measurement_std)
         return float(residual @ np.linalg.solve(covariance, residual))
 
-    def update(self, position):
+    def update(self, position, measurement_std=None):
         """Correct the predicted state using a matched detection."""
-        residual, covariance = self.innovation(position)
+        residual, covariance = self.innovation(position, measurement_std)
         gain = np.linalg.solve(covariance, self.measurement @ self.covariance).T
         self.state += gain @ residual
 
         # joseph form preserves numerical stability
         correction = np.eye(4) - gain @ self.measurement
-        self.covariance = correction @ self.covariance @ correction.T + gain @ self.measurement_noise @ gain.T
+        self.covariance = correction @ self.covariance @ correction.T + gain @ self.noise_for(measurement_std) @ gain.T
         self.covariance = (self.covariance + self.covariance.T) / 2
