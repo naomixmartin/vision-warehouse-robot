@@ -6,6 +6,8 @@ from collections import deque
 from pathlib import Path
 import time
 import uuid
+import tempfile
+import zipfile
 
 import numpy as np
 from robotics.lidar_detection import LidarDetector
@@ -109,7 +111,7 @@ class MovingPerception:
         from rclpy.qos import qos_profile_sensor_data
         self.node = node
         self.uncertainty_map = UncertaintyMap(node.static_map)
-        self.detector = LidarDetector(self.uncertainty_map, tolerance=0.12, clustering='dbscan', epsilon=0.6, max_extent=None, ray_filter=True, track_guided=True)
+        self.detector = LidarDetector(self.uncertainty_map, tolerance=0.12, clustering='dbscan', epsilon=0.6, max_extent=None, ray_filter=True, track_guided=True, include_geometry=True)
         self.tracker = AppearanceLidarTracker(measurement_std=0.25, acceleration_std=0.8, max_age=1.2, min_hits=3, distance_gate=0.65, mahalanobis_gate=9.21)
         self.motion = MotionVerifier()
         self.rgb, self.depth = deque(maxlen=12), deque(maxlen=12)
@@ -118,6 +120,10 @@ class MovingPerception:
         self.public_ids = {}
         self.raw_scans, self.raw_poses, self.raw_covariances, self.raw_stats = [], [], [], []
         self.scan_parameters = []
+        # spool synchronized images to disk rather than holding every depth frame in memory
+        self.camera_recording = tempfile.TemporaryDirectory(prefix='warehouse_rgbd_')
+        self.camera_records = []
+        self.recording_error = None
         node.create_subscription(PoseWithCovarianceStamped, "/amcl_pose", self.on_covariance, qos_profile_sensor_data)
         self.last = -math.inf
         self.previews, self.rows, self.detections = [], [], []
@@ -150,17 +156,31 @@ class MovingPerception:
         from tf2_ros import TransformException
         rgb_msg = self.nearest(self.rgb, timestamp)
         if rgb_msg is None or self.info is None or self.info.header.frame_id != rgb_msg.header.frame_id or any(abs(x) > 1e-6 for x in self.info.d):
-            return None, None, None
+            return None, None, None, float('nan'), float('nan')
         if (self.info.width, self.info.height) != (rgb_msg.width, rgb_msg.height):
-            return None, None, None
+            return None, None, None, float('nan'), float('nan')
         try:
             tf = self.node.tf.lookup_transform(rgb_msg.header.frame_id, 'map', Time.from_msg(rgb_msg.header.stamp)).transform
             rgb = decode_image(rgb_msg)
             depth_msg = self.nearest(self.depth, self.stamp(rgb_msg), 0.05)
             depth = decode_image(depth_msg) if depth_msg is not None and depth_msg.header.frame_id == rgb_msg.header.frame_id else None
-            return rgb, depth, tf
+            return rgb, depth, tf, self.stamp(rgb_msg), self.stamp(depth_msg) if depth is not None else float('nan')
         except (TransformException, ValueError):
-            return None, None, None
+            return None, None, None, float('nan'), float('nan')
+
+    def record_camera(self, timestamp, rgb, depth, transform, rgb_stamp, depth_stamp, lidar_height):
+        """Save lossless synchronized images and calibration for offline replay."""
+        if self.recording_error is not None:
+            return
+        q, t = transform.rotation, transform.translation
+        name = f'{self.processed:06d}.npz'
+        path = Path(self.camera_recording.name) / name
+        try:
+            np.savez(path, scan_timestamp=timestamp, rgb_timestamp=rgb_stamp, depth_timestamp=depth_stamp, rgb=rgb, depth=depth if depth is not None else np.empty((0, 0), dtype=np.float32), k=np.asarray(self.info.k).reshape(3, 3), map_to_optical_translation=np.array([t.x, t.y, t.z]), map_to_optical_quaternion_xyzw=np.array([q.x, q.y, q.z, q.w]), lidar_height=np.nan if lidar_height is None else lidar_height)
+            self.camera_records.append(path)
+        except OSError as exc:
+            self.recording_error = str(exc)
+            self.node.get_logger().warning(f'RGB-D recording disabled after disk error: {exc}')
 
     def process(self, scan, scan_pose, lidar_pose, robot_pose):
         t = self.stamp(scan)
@@ -181,10 +201,17 @@ class MovingPerception:
         self.scan_parameters.append([params[key] for key in ('angle_min', 'angle_increment', 'range_min', 'range_max')] + [scan.time_increment, scan.scan_time])
         tolerances = self.uncertainty_map.last_tolerance
         self.raw_stats.append((t, len(points), int(fg.sum()), float(tolerances.min()) if len(tolerances) else float('nan'), float(tolerances.mean()) if len(tolerances) else float('nan'), float(tolerances.max()) if len(tolerances) else float('nan'), cov is not None))
-        rgb, depth, tf = self.image_data(t)
+        rgb, depth, tf, rgb_stamp, depth_stamp = self.image_data(t)
         if rgb is not None:
             self.camera_frames += 1
-            attach_appearance(detections, rgb, depth, tf, self.info.k)
+            from rclpy.time import Time
+            from tf2_ros import TransformException
+            try:
+                lidar_height = self.node.tf.lookup_transform('map', scan.header.frame_id, Time.from_msg(scan.header.stamp)).transform.translation.z
+            except TransformException:
+                lidar_height = None
+            attach_appearance(detections, rgb, depth, tf, self.info.k, lidar_height)
+            self.record_camera(t, rgb, depth, tf, rgb_stamp, depth_stamp, lidar_height)
         else:
             self.camera_skipped += 1
         self.color_detections += sum(d.get('appearance') is not None for d in detections)
@@ -205,7 +232,7 @@ class MovingPerception:
         overlays = []
         for j, detection in enumerate(detections):
             track_id = self.tracker.assignments[j]
-            self.detections.append({'timestamp': t, 'track_id': track_id, 'public_id': self.public_ids.get(track_id, 0), 'x': detection['position'][0], 'y': detection['position'][1], 'appearance': detection.get('appearance') is not None, 'camera_box': 'bbox' in detection, 'motion_verified': track_id in moving, 'overlay_displayed': 'bbox' in detection and track_id in moving})
+            self.detections.append({'timestamp': t, 'track_id': track_id, 'public_id': self.public_ids.get(track_id, 0), 'x': detection['position'][0], 'y': detection['position'][1], 'appearance': detection.get('appearance') is not None, 'camera_box': 'bbox' in detection, 'motion_verified': track_id in moving, 'overlay_displayed': 'bbox' in detection and track_id in moving, 'extent_x': detection['extent'][0], 'extent_y': detection['extent'][1], 'visible_height': detection.get('visible_height', ''), 'extent_assisted': any(e['detection_index'] == j for e in self.tracker.extent_events[-len(detections):] if e['timestamp'] == t)})
             if 'bbox' in detection and track_id in moving:
                 overlays.append((self.public_ids[track_id], detection['bbox'], detection.get('appearance') is not None))
         if t-self.last_preview >= 0.16:
@@ -220,7 +247,7 @@ class MovingPerception:
 
     def save(self, output):
         self.csv(output/'moving_tracks.csv', self.rows, ['timestamp','track_id','public_id','x','y','vx','vy','matched','hits','position_std','motion_verified'])
-        self.csv(output/'moving_detections.csv', self.detections, ['timestamp','track_id','public_id','x','y','appearance','camera_box','motion_verified','overlay_displayed'])
+        self.csv(output/'moving_detections.csv', self.detections, ['timestamp','track_id','public_id','x','y','appearance','camera_box','motion_verified','overlay_displayed','extent_x','extent_y','visible_height','extent_assisted'])
         # padded ranges preserve variable scan lengths without pickled arrays
         lengths = np.asarray([len(scan) for scan in self.raw_scans], dtype=int)
         ranges = np.full((len(lengths), max(lengths, default=0)), np.nan, dtype=np.float32)
@@ -231,8 +258,16 @@ class MovingPerception:
         np.savetxt(output/'foreground_diagnostics.csv', np.asarray(self.raw_stats).reshape(-1, 7), delimiter=',', header='timestamp,valid_points,foreground_points,min_tolerance,mean_tolerance,max_tolerance,covariance_used', comments='')
         metrics = {'processed_scans' : self.processed, 'synchronized_rgb_frames': self.camera_frames, 'skipped_rgb_frames': self.camera_skipped, 'depth_supported_color_detections': self.color_detections, 'appearance_supported_matches': self.tracker.appearance_matches, 'confirmed_track_ids': len({r['track_id'] for r in self.rows}), 'motion_verified_track_ids': len({r['track_id'] for r in self.rows if r['motion_verified']}), 'motion_verified_ids': sorted({r['track_id'] for r in self.rows if r['motion_verified']}), 'displayed_camera_boxes': sum(r['overlay_displayed'] for r in self.detections), 'note': 'Association counts are diagnostics, not accuracy; object ground truth evaluation is not yet integrated.'}
         metrics.update({'public_id_mapping': self.public_ids, 'adaptive_scans': sum(bool(row[-1]) for row in self.raw_stats), 'fixed_fallback_scans': sum(not row[-1] for row in self.raw_stats)})
+        self.csv(output/'extent_association.csv', self.tracker.extent_events, ['timestamp','track_id','detection_index','residual_m','measurement_std_m'])
+        metrics.update({'extent_assisted_matches': self.tracker.extent_matches, 'recorded_rgbd_frames': len(self.camera_records), 'rgbd_recording_error': self.recording_error})
         (output/'perception_metrics.json').write_text(json.dumps(metrics, indent=2))
+        print('Saving synchronized RGB-D archive...', flush=True)
+        with zipfile.ZipFile(output/'raw_rgbd.zip', 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+            for path in self.camera_records:
+                archive.write(path, path.name)
+        self.camera_recording.cleanup()
         if self.previews:
+            print('Rendering combined navigation/tracking GIF...', flush=True)
             self.render(output/'navigation_tracking.gif')
         print(json.dumps(metrics, indent=2), flush=True)
 

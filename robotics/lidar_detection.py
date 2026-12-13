@@ -205,7 +205,7 @@ def refine_clusters(clusters, predictions, origin, center_offset=0.10, min_point
 class LidarDetector:
     """Detect unexpected clusters in a static occupancy map."""
 
-    def __init__(self, occupancy_map, tolerance=0.12, min_points=3, center_offset=0.10, max_extent=1.5, clustering="adaptive", epsilon=0.40, dbscan_min_samples=3, ray_filter=False, track_guided=False, guide_radius=0.65):
+    def __init__(self, occupancy_map, tolerance=0.12, min_points=3, center_offset=0.10, max_extent=1.5, clustering="adaptive", epsilon=0.40, dbscan_min_samples=3, ray_filter=False, track_guided=False, guide_radius=0.65, include_geometry=False):
         self.map = occupancy_map
         self.tolerance = tolerance
         self.min_points = min_points
@@ -217,6 +217,7 @@ class LidarDetector:
         self.ray_filter = ray_filter
         self.track_guided = track_guided
         self.guide_radius = guide_radius
+        self.include_geometry = include_geometry
         self.last_refinement_events = []
         self.last_ray_rejected = np.empty(0, dtype=bool)
         if clustering not in ("adaptive", "dbscan", "two-stage"):
@@ -251,6 +252,9 @@ class LidarDetector:
             direction = surface - sensor_pose[:2]
             distance = np.linalg.norm(direction)
             center = surface + self.center_offset * direction / max(distance, 1e-9)
-            detections.append({'position': center, 'surface': surface, 'extent': extent, 'points': len(cluster), 'sparse': sparse})
+            detection = {'position': center, 'surface': surface, 'extent': extent, 'points': len(cluster), 'sparse': sparse}
+            if self.include_geometry:
+                detection['cluster'] = cluster.copy()
+            detections.append(detection)
 
         return detections, points, foreground, static, unknown

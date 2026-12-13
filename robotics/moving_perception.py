@@ -3,6 +3,9 @@ from collections import deque
 import numpy as np
 import cv2
 from scipy.spatial.transform import Rotation
+from scipy.spatial import cKDTree
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 from robotics.camera_tracking import cluster_histogram, appearance_distance
 from robotics.multi_object_tracking import MultiObjectTracker, gated_assignment
 
@@ -16,6 +19,8 @@ class AppearanceLidarTracker(MultiObjectTracker):
         self.histograms = {}
         self.assignments = {}
         self.appearance_matches = 0
+        self.extent_matches = 0
+        self.extent_events = []
 
     def associate(self, detections):
         cost = np.zeros((len(self.tracks), len(detections)))
@@ -29,6 +34,42 @@ class AppearanceLidarTracker(MultiObjectTracker):
                 cost[i, j] = innovation / self.mahalanobis_gate + self.appearance_weight * (0.5 if color is None else color)
                 allowed[i, j] = np.linalg.norm(position - track.filter.state[:2]) <= self.distance_gate and innovation <= self.mahalanobis_gate
         matches = super().associate(detections) if any(d.get('sparse', False) for d in detections) else gated_assignment(cost, allowed)
+        # recover unique extended-object matches only after ordinary association
+        rows = [i for i in range(len(self.tracks)) if i not in {a for a, _ in matches}]
+        cols = [j for j in range(len(detections)) if j not in {b for _, b in matches}]
+        fallback_cost = np.zeros((len(rows), len(cols)))
+        fallback_allowed = np.zeros_like(fallback_cost, dtype=bool)
+        for a, i in enumerate(rows):
+            track = self.tracks[i]
+            if not track.confirmed or track.extent is None:
+                continue
+            for b, j in enumerate(cols):
+                detection = detections[j]
+                if detection.get('sparse', False) or 'extent' not in detection:
+                    continue
+                extent = np.asarray(detection['extent'])
+                if max(np.linalg.norm(track.extent), np.linalg.norm(extent)) < 0.90:
+                    continue
+                delta = np.abs(detection['position'] - track.filter.state[:2])
+                gap = np.linalg.norm(np.maximum(delta - (track.extent + extent) / 2, 0))
+                distance = np.linalg.norm(delta)
+                if gap > 0.30 or distance > 1.65:
+                    continue
+                if any(k != i and other.confirmed and np.linalg.norm(detection['position'] - other.filter.state[:2]) <= self.distance_gate for k, other in enumerate(self.tracks)):
+                    continue
+                color = appearance_distance(self.histograms.get(track.id), detection.get('appearance'))
+                if color is not None and color > 0.65:
+                    continue
+                fallback_cost[a, b] = gap + 0.1 * distance + self.appearance_weight * (0.5 if color is None else color)
+                fallback_allowed[a, b] = True
+        fallback_allowed &= (fallback_allowed.sum(axis=0, keepdims=True) == 1) & (fallback_allowed.sum(axis=1, keepdims=True) == 1)
+        for a, b in gated_assignment(fallback_cost, fallback_allowed):
+            i, j = rows[a], cols[b]
+            residual = float(np.linalg.norm(detections[j]['position'] - self.tracks[i].filter.state[:2]))
+            detections[j]['measurement_std'] = max(detections[j].get('measurement_std', self.measurement_std), residual / 2, 0.45)
+            matches.append((i, j))
+            self.extent_matches += 1
+            self.extent_events.append({'timestamp': self.last_timestamp, 'track_id': self.tracks[i].id, 'detection_index': j, 'residual_m': residual, 'measurement_std_m': detections[j]['measurement_std']})
         self.assignments = {j: self.tracks[i].id for i, j in matches}
         self.appearance_matches += sum(appearance_distance(self.histograms.get(self.tracks[i].id), detections[j].get('appearance')) is not None for i, j in matches)
         for index, j in enumerate(j for j in range(len(detections)) if j not in self.assignments):
@@ -52,31 +93,6 @@ def transform_xyz(points, transform):
     """Transform 3D points using a ROS Transform in xyzw convention."""
     q, t = transform.rotation, transform.translation
     return Rotation.from_quat([q.x, q.y, q.z, q.w]).apply(np.asarray(points)) + [t.x, t.y, t.z]
-
-
-def project_box(position, extent, transform, k, image_shape, height=1.8):
-    """Project an approximate upright pedestrian volume into the optical frame."""
-    x, y = position
-    radius = float(np.clip(np.linalg.norm(extent) / 2, 0.22, 0.45))
-    corners = np.array([[x + dx, y + dy, z] for dx in (-radius, radius) for dy in (-radius, radius) for z in (0.0, height)])
-    optical = transform_xyz(corners, transform)
-    center = transform_xyz([[x, y, 0.3]], transform)[0]
-    if center[2] <= 0.3 or np.any(optical[:, 2] <= 0.12):
-        return None
-    pixels = optical @ np.asarray(k).reshape(3, 3).T
-    pixels = pixels[:, :2] / pixels[:, 2:]
-    h, w = image_shape[:2]
-    low, high = np.floor(pixels.min(axis=0)).astype(int), np.ceil(pixels.max(axis=0)).astype(int)
-    left, top = np.maximum(low, [0, 0]); right, bottom = np.minimum(high, [w, h])
-    if right - left < 8 or bottom - top < 8:
-        return None
-    return (int(left), int(top), int(right), int(bottom)), float(center[2]), radius
-
-
-def overlap(a, b):
-    """Return the intersection fraction of the smaller projected rectangle."""
-    area = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
-    return area / max(1, min((a[2]-a[0])*(a[3]-a[1]), (b[2]-b[0])*(b[3]-b[1])))
 
 
 class MotionVerifier:
@@ -135,69 +151,119 @@ class MotionVerifier:
         return states
 
 
-def depth_component(region, distance, radius, anchors, min_pixels=20):
-    """Select a connected depth region supported by the projected LiDAR axis."""
-    mask = np.isfinite(region) & (region > 0) & (np.abs(region - distance) <= radius + 0.20)
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
-    if not len(anchors):
+def depth_world_points(depth, transform, k):
+    """Back-project metric optical depth and transform the pixels into the map frame."""
+    h, w = depth.shape
+    v, u = np.indices((h, w))
+    intrinsic = np.asarray(k, dtype=float).reshape(3, 3)
+    pixels = np.column_stack((u.ravel(), v.ravel(), np.ones(h*w)))
+    optical = (pixels @ np.linalg.inv(intrinsic).T) * depth.reshape(-1, 1)
+    q, t = transform.rotation, transform.translation
+    rotation = Rotation.from_quat([q.x, q.y, q.z, q.w])
+    valid = np.isfinite(depth) & (depth > 0)
+    world = np.full((h*w, 3), np.nan)
+    world[valid.ravel()] = rotation.inv().apply(optical[valid.ravel()] - [t.x, t.y, t.z])
+    return world.reshape(h, w, 3), valid
+
+
+def connected_depth_regions(mask, depth):
+    """Group adjacent candidate pixels without joining across depth discontinuities."""
+    v, u = np.nonzero(mask)
+    if not len(v):
+        return v, u, np.empty(0, dtype=int)
+    indices = np.full(mask.shape, -1, dtype=int)
+    indices[v, u] = np.arange(len(v))
+    edges_a, edges_b = [], []
+    for dv, du in ((0, 1), (1, -1), (1, 0), (1, 1)):
+        nv, nu = v+dv, u+du
+        valid = (nv >= 0) & (nv < mask.shape[0]) & (nu >= 0) & (nu < mask.shape[1])
+        a = np.flatnonzero(valid)
+        b = indices[nv[a], nu[a]]
+        keep = b >= 0
+        a, b = a[keep], b[keep]
+        za, zb = depth[v[a], u[a]], depth[v[b], u[b]]
+        keep = np.abs(za-zb) <= 0.08 + 0.02*np.minimum(za, zb)
+        edges_a.extend(a[keep]); edges_b.extend(b[keep])
+    graph = coo_matrix((np.ones(len(edges_a), dtype=np.uint8), (edges_a, edges_b)), shape=(len(v), len(v))).tocsr()
+    _, labels = connected_components(graph, directed=False)
+    return v, u, labels
+
+
+def geometry_component(detection, world, depth, valid, camera_origin, lidar_height=None):
+    """Select depth surfaces supported by the observed LiDAR footprint, without class-sized boxes."""
+    cluster = np.asarray(detection['cluster'], dtype=float).reshape(-1, 2)
+    if not len(cluster):
         return None
-    h, w = region.shape
-    # score the region near the projected vertical axis, not just its size
+    distance = np.linalg.norm(cluster.mean(axis=0)-camera_origin[:2])
+    # padding allows for registration uncertainty and unobserved surface thickness, not object class
+    padding = 0.20 + 0.015*distance
+    low, high = cluster.min(axis=0)-padding, cluster.max(axis=0)+padding
+    candidate = valid & (world[:, :, 2] > 0.08) & np.all(world[:, :, :2] >= low, axis=2) & np.all(world[:, :, :2] <= high, axis=2)
+    v, u, labels = connected_depth_regions(candidate, depth)
+    if not len(v):
+        return None
+    distances, nearest = cKDTree(cluster).query(world[v, u, :2])
+    seed_gate = 0.12 + 0.015*distance
+    support = distances <= seed_gate
+    if lidar_height is not None and np.isfinite(lidar_height):
+        # prefer the actual scan plane to distinguish overlapping depth surfaces
+        plane_support = support & (np.abs(world[v, u, 2]-lidar_height) <= 0.25)
+        if np.count_nonzero(plane_support) >= 3:
+            support = plane_support
     candidates = []
-    for label in range(1, count):
-        if stats[label, cv2.CC_STAT_AREA] < min_pixels:
+    for label in np.unique(labels):
+        member = labels == label
+        seeds = member & support
+        if member.sum() < 12 or seeds.sum() < 3:
             continue
-        v, u = np.nonzero(labels == label)
-        separation = np.sqrt((u[:, None] - anchors[None, :, 0]) ** 2 + (v[:, None] - anchors[None, :, 1]) ** 2)
-        nearest = separation.min(axis=1)
-        anchor_distance = float(separation.min())
-        gate = max(3.0, min(12.0, 0.20 * w))
-        support = int(np.count_nonzero(nearest <= gate))
-        if anchor_distance > gate or support < max(3, min_pixels // 4):
-            continue
-        residual = float(np.median(np.abs(region[v, u] - distance)))
-        score = anchor_distance / gate + residual / max(radius + 0.20, 1e-6) - 0.25 * min(1.0, support / max(1, min_pixels * 2))
-        candidates.append((score, label, v, u))
+        covered = set(nearest[seeds].tolist())
+        candidates.append((len(covered), int(seeds.sum()), int(member.sum()), label, covered))
     if not candidates:
         return None
-    candidates.sort(key=lambda item: item[0])
-    # avoid assigning a crop when two separate surfaces are almost equally plausible
-    if len(candidates) > 1 and candidates[1][0] - candidates[0][0] < 0.08:
-        return None
-    return candidates[0][2:]
+    candidates.sort(reverse=True)
+    _, _, _, label, covered = candidates[0]
+    selected = labels == label
+    # retain disconnected surfaces only when they explain additional measured LiDAR points
+    for _, count, _, other, other_covered in candidates[1:]:
+        if len(other_covered-covered) >= max(2, int(np.ceil(0.10*len(cluster)))) and count >= 3:
+            selected |= labels == other
+            covered |= other_covered
+    return v[selected], u[selected]
 
 
-def attach_appearance(detections, rgb, depth, transform, k):
-    """Project detections and retain only connected, depth-supported image regions."""
-    if depth is None or depth.shape != rgb.shape[:2]:
+def attach_appearance(detections, rgb, depth, transform, k, lidar_height=None):
+    """Segment visible RGB-D geometry using LiDAR clusters and attach appearance cues."""
+    if depth is None or depth.shape != rgb.shape[:2] or not detections:
         return detections
     hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
-    intrinsic = np.asarray(k).reshape(3, 3)
-    projections = [project_box(d['position'], d['extent'], transform, k, rgb.shape) for d in detections]
-    for i, (detection, projection) in enumerate(zip(detections, projections)):
-        if projection is None:
+    world, valid = depth_world_points(depth, transform, k)
+    q, t = transform.rotation, transform.translation
+    camera_origin = Rotation.from_quat([q.x, q.y, q.z, q.w]).inv().apply(-np.array([t.x, t.y, t.z]))
+    regions = []
+    for detection in detections:
+        if 'cluster' not in detection:
+            regions.append(None)
             continue
-        box, distance, radius = projection
-        x0, y0, x1, y1 = box
-        # the observed LiDAR surface anchors a vertical column of possible pedestrian pixels
-        x, y = detection.get('surface', detection['position'])
-        optical = transform_xyz([[x, y, z] for z in np.linspace(0.15, 1.65, 16)], transform)
-        optical = optical[optical[:, 2] > 0.12]
-        pixels = optical @ intrinsic.T
-        anchors = pixels[:, :2] / pixels[:, 2:] - [x0, y0]
-        anchors = anchors[(anchors[:, 0] >= 0) & (anchors[:, 0] < x1-x0) & (anchors[:, 1] >= 0) & (anchors[:, 1] < y1-y0)]
-        surface_depth = float(transform_xyz([[x, y, 0.3]], transform)[0, 2])
-        component = depth_component(depth[y0:y1, x0:x1], surface_depth, radius, anchors)
-        if component is None:
+        regions.append(geometry_component(detection, world, depth, valid, camera_origin, lidar_height))
+    # do not use pixels claimed by multiple objects as appearance evidence
+    claims = np.zeros(depth.shape, dtype=np.int16)
+    for region in regions:
+        if region is not None:
+            claims[region] += 1
+    for detection, region in zip(detections, regions):
+        if region is None:
             continue
-        v, u = component
-        refined = (int(x0+u.min()), int(y0+v.min()), int(x0+u.max()+1), int(y0+v.max()+1))
-        if refined[2]-refined[0] < 3 or refined[3]-refined[1] < 5:
+        v, u = region
+        unique = claims[v, u] == 1
+        if unique.sum() < 12 or unique.mean() < 0.6:
             continue
-        if any(j != i and other is not None and overlap(refined, other[0]) > 0.25 and abs(distance-other[1]) < radius+other[2]+0.3 for j, other in enumerate(projections)):
+        v, u = v[unique], u[unique]
+        box = (int(u.min()), int(v.min()), int(u.max()+1), int(v.max()+1))
+        if box[2]-box[0] < 3 or box[3]-box[1] < 5:
             continue
-        detection['bbox'] = refined
-        detection['appearance'] = cluster_histogram(hsv, u+x0, v+y0)
+        detection['bbox'] = box
+        detection['appearance'] = cluster_histogram(hsv, u, v)
+        detection['visible_height'] = float(np.ptp(world[v, u, 2]))
     return detections
 
 
