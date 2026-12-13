@@ -40,7 +40,7 @@ class PathPlanner:
         Inflate obstacles and calculate proximity-based movement costs.
         Penalize paths near obstacles while preserving safe passage.
         """
-        # treat occupied and unknown cells as obstacles
+        # inflate unknown cells only when requested
         obstacles = self.grid.grid != 0 if self.inflate_unknown else self.grid.grid > 0
 
         # calculate distance to the nearest obstacle in meters
@@ -60,7 +60,8 @@ class PathPlanner:
         distances = np.minimum(obstacle_distance, boundary_distance)
 
         # exclude cells too close for the robot to safely occupy
-        self.costmap = (distances <= self.clearance) | (self.grid.grid != 0)
+        self.inflated_obstacles = distances <= self.clearance
+        self.costmap = self.inflated_obstacles | (self.grid.grid != 0)
 
         # penalize safe cells according to their obstacle proximity
         extra_distance = np.maximum(distances - self.clearance, 0.0)
@@ -75,9 +76,10 @@ class PathPlanner:
         """Update distance-to-obstacle values after costmap changes."""
         from scipy.ndimage import distance_transform_edt
 
-        self.clearance_map = distance_transform_edt(
-            ~self.costmap.astype(bool)
-        ) * self.grid.resolution
+        # unknown cells remain forbidden for collision checks, but do not reduce
+        # speed near exploration frontiers when unknown inflation is disabled
+        blocked = self.costmap if self.inflate_unknown else self.inflated_obstacles
+        self.clearance_map = distance_transform_edt(~blocked) * self.grid.resolution
 
     def is_collision(self, x, y):
         """Check whether a world position is unsafe."""

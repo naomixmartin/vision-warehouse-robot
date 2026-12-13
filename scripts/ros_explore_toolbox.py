@@ -26,7 +26,7 @@ from tf2_ros import Buffer, TransformListener, TransformException
 from robotics.exploration_checkpoint import state_of, restore_state, read_checkpoint, commit_checkpoint
 from robotics.live_map import LiveOccupancyGrid, save_map
 from robotics.path_planning import PathPlanner
-from robotics.path_following import RegulatedPurePursuit
+from robotics.path_following import FrontierPurePursuit
 from robotics.navigation import NavigationCoordinator
 from robotics.exploration import ExplorationCoordinator
 from robotics.docking import ensure_undocked
@@ -101,7 +101,7 @@ class ToolboxExplorer(Node):
             self.raw = LiveOccupancyGrid(values, msg.info.resolution, origin)
             self.grid = LiveOccupancyGrid(values, msg.info.resolution, origin)
             self.planner = PathPlanner(self.grid, safety_margin=0.08, inflate_unknown=False)
-            controller = RegulatedPurePursuit(lookahead_distance=0.35, max_speed=self.args.speed, max_angular_speed=0.6, goal_tolerance=0.08)
+            controller = FrontierPurePursuit(lookahead_distance=0.35, max_speed=self.args.speed, max_angular_speed=0.6, goal_tolerance=0.08)
             self.nav = NavigationCoordinator(self.grid, self.planner, controller)
             self.exploration = ExplorationCoordinator(self.raw, self.nav, min_frontier_size=self.args.min_frontier_size, coarse_to_fine=True)
             if self.resume_state is not None:
@@ -337,7 +337,7 @@ class ToolboxExplorer(Node):
         self.publish(v, w)
         if now-self.last_log >= 5:
             self.last_log = now
-            self.get_logger().info(f'Pose ({pose[0]:.2f}, {pose[1]:.2f}), stage={exp.stage}, goal={exp.goal}, status={exp.status}, free area={self.coverage[-1][4]:.1f} m², v={v:.2f}, w={w:.2f}')
+            self.get_logger().info(f'Pose ({pose[0]:.2f}, {pose[1]:.2f}), stage={exp.stage}, goal={exp.goal}, status={exp.status}, free area={self.coverage[-1][4]:.1f} m², v={v:.3f}, w={w:.3f}')
         if now-self.last_snapshot >= 10:
             self.last_snapshot = now
             self.checkpoint(now, snapshot=True, full=False)

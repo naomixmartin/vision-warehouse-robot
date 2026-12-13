@@ -271,3 +271,65 @@ class RegulatedPurePursuit:
 
         self.status = "collision_blocked"
         return 0.0, 0.0
+
+
+class FrontierPurePursuit(RegulatedPurePursuit):
+    """Use precise waypoint tracking when pursuit arcs cannot make progress."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.precise_target = None
+        self.precise_index = None
+
+    def set_path(self, path):
+        super().set_path(path)
+        self.precise_target = None
+        self.precise_index = None
+
+    def compute_command(self, pose, is_collision, clearance_at=None):
+        if self.precise_index is None:
+            v, w = super().compute_command(pose, is_collision, clearance_at)
+            if self.status in ('goal_reached', 'rotating', 'no_path') or is_collision(*pose[:2]) or v >= 0.02:
+                return v, w
+            self.precise_index = self.progress_index
+        x, y, yaw = pose
+        if is_collision(x, y):
+            self.status = 'collision_blocked'
+            return 0.0, 0.0
+        if math.dist((x, y), self.path[-1]) <= self.goal_tolerance and self.remaining_distance(pose) <= self.lookahead_distance:
+            self.status = 'goal_reached'
+            return 0.0, 0.0
+        if self.precise_target is not None and math.dist((x, y), self.path[self.precise_target]) <= 0.004:
+            self.precise_index = self.precise_target+1
+            self.precise_target = None
+        if self.precise_target is None:
+            # include the current segment's initial cell center for tight turns
+            for i in range(self.precise_index, len(self.path)):
+                target = self.path[i]
+                distance = math.dist((x, y), target)
+                if distance > self.lookahead_distance:
+                    break
+                if distance <= 0.004:
+                    self.precise_index = i+1
+                    continue
+                steps = max(1, math.ceil(distance/0.005))
+                if all(not is_collision(x+(target[0]-x)*j/steps, y+(target[1]-y)*j/steps) for j in range(1, steps+1)):
+                    self.precise_target = i
+        if self.precise_target is None:
+            self.status = 'collision_blocked'
+            return 0.0, 0.0
+        target = self.path[self.precise_target]
+        distance = math.dist((x, y), target)
+        error = self.wrap_angle(math.atan2(target[1]-y, target[0]-x)-yaw)
+        if abs(error) > 0.025:
+            self.status = 'rotating'
+            return 0.0, max(-self.max_angular_speed, min(self.max_angular_speed, 3.0*error))
+        clearance = clearance_at(x, y) if clearance_at is not None else self.slowdown_distance
+        speed = min(self.max_speed*min(1.0, clearance/self.slowdown_distance), distance/self.collision_horizon)
+        for _ in range(12):
+            if speed > 1e-5 and self.collision_free(pose, speed, 0.0, is_collision):
+                self.status = 'tracking'
+                return speed, 0.0
+            speed *= 0.5
+        self.status = 'collision_blocked'
+        return 0.0, 0.0
