@@ -82,7 +82,7 @@ def overlap(a, b):
 class MotionVerifier:
     """Classify sustained map-frame motion without changing track association."""
 
-    def __init__(self, window=1.0, displacement=0.08, min_speed=0.12, min_samples=7, angular_margin=0.04, max_gap=0.25, min_coverage=0.85):
+    def __init__(self, window=0.5, displacement=0.08, min_speed=0.12, min_samples=5, angular_margin=0.02, max_gap=0.25, min_coverage=0.85):
         self.window = window
         self.displacement = displacement
         self.min_speed = min_speed
@@ -121,7 +121,7 @@ class MotionVerifier:
                     second = samples[-1, 1:] - samples[mid, 1:]
                     # allow for larger map-frame uncertainty at greater sensor distances
                     sensor_range = np.linalg.norm(samples[-1, 1:] - robot_position) if robot_position is not None else 0.0
-                    threshold = max(self.displacement + self.angular_margin * sensor_range, state.get('position_std', 0.0))
+                    threshold = max(self.displacement + self.angular_margin * sensor_range, 0.75 * state.get('position_std', 0.0))
                     delta = samples[-1, 1:] - samples[0, 1:]
                     distance = np.linalg.norm(delta)
                     centered = samples[:, 0] - samples[:, 0].mean()
@@ -219,3 +219,41 @@ def decode_image(msg):
     if encoding in ('bgr8', 'bgra8'):
         return data[:, :, [2, 1, 0]].copy()
     return data[:, :, :3].copy()
+
+
+class UncertaintyMap:
+    """Apply a per-return localization uncertainty margin to perception only."""
+
+    def __init__(self, static_map, base=0.06, multiplier=1.5):
+        self.map = static_map
+        self.base = base
+        self.multiplier = multiplier
+        self.origin = np.zeros(2)
+        self.covariance = None
+        self.last_tolerance = np.empty(0)
+
+    def __getattr__(self, name):
+        return getattr(self.map, name)
+
+    def classify(self, points, tolerance):
+        """Propagate planar pose covariance through the point transform."""
+        points = np.asarray(points).reshape(-1, 2)
+        if self.covariance is None:
+            self.last_tolerance = np.full(len(points), tolerance)
+        else:
+            offsets = points - self.origin
+            jac = np.zeros((len(points), 2, 3))
+            jac[:, 0, 0] = jac[:, 1, 1] = 1
+            jac[:, 0, 2], jac[:, 1, 2] = -offsets[:, 1], offsets[:, 0]
+            cov = jac @ self.covariance @ jac.transpose(0, 2, 1)
+            sigma = np.sqrt(np.maximum(np.linalg.eigvalsh(cov)[:, -1], 0))
+            self.last_tolerance = np.minimum(0.35, self.base + self.multiplier * sigma)
+        rows, cols, inside = self.map.world_to_grid(points)
+        indices = np.flatnonzero(inside)
+        foreground = np.zeros(len(points), dtype=bool)
+        static = np.zeros(len(points), dtype=bool)
+        r, c = rows[indices], cols[indices]
+        near = self.map.obstacle_distance[r, c] <= self.last_tolerance[indices]
+        static[indices] = near
+        foreground[indices] = self.map.free[r, c] & ~near
+        return foreground, static, ~(foreground | static)

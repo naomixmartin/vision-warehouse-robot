@@ -9,7 +9,7 @@ import uuid
 
 import numpy as np
 from robotics.lidar_detection import LidarDetector
-from robotics.moving_perception import AppearanceLidarTracker, MotionVerifier, attach_appearance, decode_image
+from robotics.moving_perception import AppearanceLidarTracker, MotionVerifier, attach_appearance, decode_image, UncertaintyMap
 from robotics.object_scenario import ObjectScenario, load_scenario, write_json
 
 
@@ -105,13 +105,20 @@ class MovingPerception:
     """Process fresh scans with optional aligned image cues and store lightweight previews."""
     def __init__(self, node):
         from sensor_msgs.msg import Image, CameraInfo
+        from geometry_msgs.msg import PoseWithCovarianceStamped
         from rclpy.qos import qos_profile_sensor_data
         self.node = node
-        self.detector = LidarDetector(node.static_map, tolerance=0.12, clustering='dbscan', epsilon=0.6, max_extent=None, ray_filter=True, track_guided=True)
+        self.uncertainty_map = UncertaintyMap(node.static_map)
+        self.detector = LidarDetector(self.uncertainty_map, tolerance=0.12, clustering='dbscan', epsilon=0.6, max_extent=None, ray_filter=True, track_guided=True)
         self.tracker = AppearanceLidarTracker(measurement_std=0.25, acceleration_std=0.8, max_age=1.2, min_hits=3, distance_gate=0.65, mahalanobis_gate=9.21)
         self.motion = MotionVerifier()
         self.rgb, self.depth = deque(maxlen=12), deque(maxlen=12)
         self.info = None
+        self.covariances = deque(maxlen=100)
+        self.public_ids = {}
+        self.raw_scans, self.raw_poses, self.raw_covariances, self.raw_stats = [], [], [], []
+        self.scan_parameters = []
+        node.create_subscription(PoseWithCovarianceStamped, "/amcl_pose", self.on_covariance, qos_profile_sensor_data)
         self.last = -math.inf
         self.previews, self.rows, self.detections = [], [], []
         self.processed = self.camera_frames = self.color_detections = self.camera_skipped = 0
@@ -119,6 +126,13 @@ class MovingPerception:
         node.create_subscription(Image, '/oakd/rgb/preview/image_raw', lambda msg: self.rgb.append(msg), qos_profile_sensor_data)
         node.create_subscription(Image, '/oakd/rgb/preview/depth', lambda msg: self.depth.append(msg), qos_profile_sensor_data)
         node.create_subscription(CameraInfo, '/oakd/rgb/preview/camera_info', self.on_info, qos_profile_sensor_data)
+
+    def on_covariance(self, msg):
+        if msg.header.frame_id != "map":
+            return
+        cov = np.asarray(msg.pose.covariance).reshape(6, 6)[np.ix_([0, 1, 5], [0, 1, 5])]
+        if np.isfinite(cov).all() and np.linalg.eigvalsh((cov + cov.T) / 2).min() >= -1e-9:
+            self.covariances.append((self.stamp(msg), (cov + cov.T) / 2))
 
     def on_info(self, msg):
         self.info = msg
@@ -154,8 +168,19 @@ class MovingPerception:
             return
         self.last = t
         params = {key: getattr(scan, key) for key in ('angle_min', 'angle_increment', 'range_min', 'range_max')}
+        # use the most recent covariance at or before scan acquisition; stale estimates fall back to fixed tolerance
+        candidates = [(stamp, cov) for stamp, cov in self.covariances if 0 <= t-stamp <= 2.0]
+        cov_stamp, cov = max(candidates, key=lambda pair: pair[0]) if candidates else (float('nan'), None)
+        self.uncertainty_map.origin = np.asarray(scan_pose[:2])
+        self.uncertainty_map.covariance = cov
         predictions = self.tracker.predicted_tracks(t)
         detections, points, fg, _, _ = self.detector.detect(scan.ranges, params, scan_pose, lidar_pose, predictions)
+        self.raw_scans.append(np.asarray(scan.ranges, dtype=np.float32))
+        self.raw_poses.append((t, *scan_pose, *lidar_pose, cov_stamp))
+        self.raw_covariances.append(cov.copy() if cov is not None else np.full((3, 3), np.nan))
+        self.scan_parameters.append([params[key] for key in ('angle_min', 'angle_increment', 'range_min', 'range_max')] + [scan.time_increment, scan.scan_time])
+        tolerances = self.uncertainty_map.last_tolerance
+        self.raw_stats.append((t, len(points), int(fg.sum()), float(tolerances.min()) if len(tolerances) else float('nan'), float(tolerances.mean()) if len(tolerances) else float('nan'), float(tolerances.max()) if len(tolerances) else float('nan'), cov is not None))
         rgb, depth, tf = self.image_data(t)
         if rgb is not None:
             self.camera_frames += 1
@@ -168,6 +193,11 @@ class MovingPerception:
         all_states = self.motion.update([track.snapshot() for track in self.tracker.tracks], t, scan_pose[:2])
         confirmed = {track.id for track in self.tracker.tracks if track.confirmed}
         states = [state for state in all_states if state['track_id'] in confirmed]
+        for state in states:
+            key = state['track_id']
+            if state['motion_verified'] and key not in self.public_ids:
+                self.public_ids[key] = len(self.public_ids) + 1
+            state['public_id'] = self.public_ids.get(key, 0)
         self.processed += 1
         for state in states:
             self.rows.append({'timestamp': t, **state})
@@ -175,9 +205,9 @@ class MovingPerception:
         overlays = []
         for j, detection in enumerate(detections):
             track_id = self.tracker.assignments[j]
-            self.detections.append({'timestamp': t, 'track_id': track_id, 'x': detection['position'][0], 'y': detection['position'][1], 'appearance': detection.get('appearance') is not None, 'camera_box': 'bbox' in detection, 'motion_verified': track_id in moving, 'overlay_displayed': 'bbox' in detection and track_id in moving})
+            self.detections.append({'timestamp': t, 'track_id': track_id, 'public_id': self.public_ids.get(track_id, 0), 'x': detection['position'][0], 'y': detection['position'][1], 'appearance': detection.get('appearance') is not None, 'camera_box': 'bbox' in detection, 'motion_verified': track_id in moving, 'overlay_displayed': 'bbox' in detection and track_id in moving})
             if 'bbox' in detection and track_id in moving:
-                overlays.append((track_id, detection['bbox'], detection.get('appearance') is not None))
+                overlays.append((self.public_ids[track_id], detection['bbox'], detection.get('appearance') is not None))
         if t-self.last_preview >= 0.16:
             self.last_preview = t
             self.previews.append((t, tuple(robot_pose), points.copy(), fg.copy(), states, rgb, overlays, list(self.node.controller.path)))
@@ -189,9 +219,18 @@ class MovingPerception:
             writer.writeheader(); writer.writerows(rows)
 
     def save(self, output):
-        self.csv(output/'moving_tracks.csv', self.rows, ['timestamp','track_id','x','y','vx','vy','matched','hits','position_std','motion_verified'])
-        self.csv(output/'moving_detections.csv', self.detections, ['timestamp','track_id','x','y','appearance','camera_box','motion_verified','overlay_displayed'])
-        metrics = {'processed_scans': self.processed, 'synchronized_rgb_frames': self.camera_frames, 'skipped_rgb_frames': self.camera_skipped, 'depth_supported_color_detections': self.color_detections, 'appearance_supported_matches': self.tracker.appearance_matches, 'confirmed_track_ids': len({r['track_id'] for r in self.rows}), 'motion_verified_track_ids': len({r['track_id'] for r in self.rows if r['motion_verified']}), 'motion_verified_ids': sorted({r['track_id'] for r in self.rows if r['motion_verified']}), 'displayed_camera_boxes': sum(r['overlay_displayed'] for r in self.detections), 'note': 'Association counts are diagnostics, not accuracy; object ground truth evaluation is not yet integrated.'}
+        self.csv(output/'moving_tracks.csv', self.rows, ['timestamp','track_id','public_id','x','y','vx','vy','matched','hits','position_std','motion_verified'])
+        self.csv(output/'moving_detections.csv', self.detections, ['timestamp','track_id','public_id','x','y','appearance','camera_box','motion_verified','overlay_displayed'])
+        # padded ranges preserve variable scan lengths without pickled arrays
+        lengths = np.asarray([len(scan) for scan in self.raw_scans], dtype=int)
+        ranges = np.full((len(lengths), max(lengths, default=0)), np.nan, dtype=np.float32)
+        for i, scan in enumerate(self.raw_scans):
+            ranges[i, :lengths[i]] = scan
+        np.savez_compressed(output/'raw_lidar.npz', ranges=ranges, lengths=lengths, poses=np.asarray(self.raw_poses).reshape(-1, 8), covariance=np.asarray(self.raw_covariances).reshape(-1, 3, 3), scan_parameters=np.asarray(self.scan_parameters).reshape(-1, 6))
+        (output/'raw_lidar_schema.json').write_text(json.dumps({'poses': ['timestamp','map_x','map_y','map_yaw','lidar_x','lidar_y','lidar_yaw','covariance_timestamp'], 'scan_parameters': ['angle_min','angle_increment','range_min','range_max','time_increment','scan_time'], 'covariance_order': ['x','y','yaw'], 'base_tolerance_m': self.uncertainty_map.base, 'multiplier': self.uncertainty_map.multiplier, 'maximum_tolerance_m': 0.35, 'fallback_tolerance_m': 0.12}, indent=2))
+        np.savetxt(output/'foreground_diagnostics.csv', np.asarray(self.raw_stats).reshape(-1, 7), delimiter=',', header='timestamp,valid_points,foreground_points,min_tolerance,mean_tolerance,max_tolerance,covariance_used', comments='')
+        metrics = {'processed_scans' : self.processed, 'synchronized_rgb_frames': self.camera_frames, 'skipped_rgb_frames': self.camera_skipped, 'depth_supported_color_detections': self.color_detections, 'appearance_supported_matches': self.tracker.appearance_matches, 'confirmed_track_ids': len({r['track_id'] for r in self.rows}), 'motion_verified_track_ids': len({r['track_id'] for r in self.rows if r['motion_verified']}), 'motion_verified_ids': sorted({r['track_id'] for r in self.rows if r['motion_verified']}), 'displayed_camera_boxes': sum(r['overlay_displayed'] for r in self.detections), 'note': 'Association counts are diagnostics, not accuracy; object ground truth evaluation is not yet integrated.'}
+        metrics.update({'public_id_mapping': self.public_ids, 'adaptive_scans': sum(bool(row[-1]) for row in self.raw_stats), 'fixed_fallback_scans': sum(not row[-1] for row in self.raw_stats)})
         (output/'perception_metrics.json').write_text(json.dumps(metrics, indent=2))
         if self.previews:
             self.render(output/'navigation_tracking.gif')
@@ -225,13 +264,13 @@ class MovingPerception:
             ax.scatter(*self.node.args.goal, marker='*', c='tab:green', s=90)
             ax.arrow(pose[0], pose[1], 0.28*math.cos(pose[2]), 0.28*math.sin(pose[2]), width=0.06, color='tab:blue', length_includes_head=True)
             for state in states:
-                key = state['track_id']; color = colors(key % 10) if state['motion_verified'] else 'gray'
+                key = state['public_id']; color = colors(key % 10) if state['motion_verified'] else 'gray'
                 x,y = state['x'],state['y']
                 ax.add_patch(Circle((x,y), 0.23, fill=False, color=color, linestyle='-' if state['matched'] and state['motion_verified'] else '--', linewidth=2 if state['motion_verified'] else 0.8))
-                ax.text(x+0.18,y+0.18,f'ID {key}' if state['motion_verified'] else f'{key}?',color=color,fontsize=8)
+                ax.text(x+0.18,y+0.18,f'ID {key}' if state['motion_verified'] else f"{state['track_id']}?",color=color,fontsize=8)
                 if state['motion_verified']:
                     ax.arrow(x,y,state['vx']*0.4,state['vy']*0.4,color=color,width=0.012,length_includes_head=True)
-            ax.set(xlim=(low[0],high[0]),ylim=(low[1],high[1]),aspect='equal',xlabel='Map x (m)',ylabel='Map y (m)',title='LiDAR: moving IDs; gray = unverified')
+            ax.set(xlim=(low[0],high[0]),ylim=(low[1],high[1]),aspect='equal',xlabel='Map x (m)',ylabel='Map y (m)',title='LiDAR spatial tracking; gray = unverified')
             if rgb is not None:
                 camera.imshow(rgb)
                 for key, (x0,y0,x1,y1), color_used in overlays:
@@ -241,7 +280,7 @@ class MovingPerception:
                 camera.set_xlim(0,rgb.shape[1]); camera.set_ylim(rgb.shape[0],0)
             else:
                 camera.text(0.5,0.5,'No synchronized camera frame',ha='center',va='center',transform=camera.transAxes)
-            camera.set_title('Camera: motion-verified LiDAR identities'); camera.axis('off')
+            camera.set_title('RGB-D assisted tracking'); camera.axis('off')
             fig.suptitle(f'Simulation time: {t-self.previews[0][0]:.1f} s')
         fig.tight_layout(rect=(0,0,1,0.94))
         fps = max(1,min(6,len(self.previews)/max(0.1,self.previews[-1][0]-self.previews[0][0])))
