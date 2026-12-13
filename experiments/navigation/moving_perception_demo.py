@@ -163,7 +163,11 @@ class MovingPerception:
         else:
             self.camera_skipped += 1
         self.color_detections += sum(d.get('appearance') is not None for d in detections)
-        states = self.motion.update(self.tracker.update(detections, t), t, scan_pose[:2])
+        self.tracker.update(detections, t)
+        # collect motion evidence before confirmation, but publish only confirmed tracks
+        all_states = self.motion.update([track.snapshot() for track in self.tracker.tracks], t, scan_pose[:2])
+        confirmed = {track.id for track in self.tracker.tracks if track.confirmed}
+        states = [state for state in all_states if state['track_id'] in confirmed]
         self.processed += 1
         for state in states:
             self.rows.append({'timestamp': t, **state})
@@ -187,7 +191,7 @@ class MovingPerception:
     def save(self, output):
         self.csv(output/'moving_tracks.csv', self.rows, ['timestamp','track_id','x','y','vx','vy','matched','hits','position_std','motion_verified'])
         self.csv(output/'moving_detections.csv', self.detections, ['timestamp','track_id','x','y','appearance','camera_box','motion_verified','overlay_displayed'])
-        metrics = {'processed_scans': self.processed, 'synchronized_rgb_frames': self.camera_frames, 'skipped_rgb_frames': self.camera_skipped, 'depth_supported_color_detections': self.color_detections, 'appearance_supported_matches': self.tracker.appearance_matches, 'confirmed_track_ids': len({r['track_id'] for r in self.rows}), 'motion_verified_track_ids': len(self.motion.first_motion), 'motion_verified_ids': sorted(self.motion.first_motion), 'displayed_camera_boxes': sum(r['overlay_displayed'] for r in self.detections), 'note': 'Association counts are diagnostics, not accuracy; object ground truth evaluation is not yet integrated.'}
+        metrics = {'processed_scans': self.processed, 'synchronized_rgb_frames': self.camera_frames, 'skipped_rgb_frames': self.camera_skipped, 'depth_supported_color_detections': self.color_detections, 'appearance_supported_matches': self.tracker.appearance_matches, 'confirmed_track_ids': len({r['track_id'] for r in self.rows}), 'motion_verified_track_ids': len({r['track_id'] for r in self.rows if r['motion_verified']}), 'motion_verified_ids': sorted({r['track_id'] for r in self.rows if r['motion_verified']}), 'displayed_camera_boxes': sum(r['overlay_displayed'] for r in self.detections), 'note': 'Association counts are diagnostics, not accuracy; object ground truth evaluation is not yet integrated.'}
         (output/'perception_metrics.json').write_text(json.dumps(metrics, indent=2))
         if self.previews:
             self.render(output/'navigation_tracking.gif')

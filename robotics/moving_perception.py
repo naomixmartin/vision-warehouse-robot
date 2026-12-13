@@ -82,12 +82,14 @@ def overlap(a, b):
 class MotionVerifier:
     """Classify sustained map-frame motion without changing track association."""
 
-    def __init__(self, window=1.0, displacement=0.08, min_speed=0.12, min_samples=7, angular_margin=0.04):
+    def __init__(self, window=1.0, displacement=0.08, min_speed=0.12, min_samples=7, angular_margin=0.04, max_gap=0.25, min_coverage=0.85):
         self.window = window
         self.displacement = displacement
         self.min_speed = min_speed
         self.min_samples = min_samples
         self.angular_margin = angular_margin
+        self.max_gap = max_gap
+        self.min_coverage = min_coverage
         self.history = {}
         self.moving = set()
         self.first_motion = {}
@@ -100,21 +102,26 @@ class MotionVerifier:
         for state in states:
             key = state['track_id']
             history = self.history.setdefault(key, deque())
-            if state['matched']:
-                history.append((timestamp, state['x'], state['y']))
+            history.append((timestamp, state['x'], state['y'], state['matched']))
             while history and timestamp - history[0][0] > self.window + 0.25:
                 history.popleft()
-            if key not in self.moving and state['matched'] and len(history) >= self.min_samples:
-                samples = np.asarray(history)
-                eligible = np.flatnonzero(samples[-1, 0] - samples[:, 0] >= self.window - 1e-6)
+            if key not in self.moving and state['matched'] and sum(row[3] for row in history) >= self.min_samples:
+                observations = np.asarray(history)
+                samples = observations[observations[:, 3] == 1, :3]
+                eligible = np.flatnonzero(timestamp - samples[:, 0] >= self.window - 1e-6)
                 if len(eligible):
                     samples = samples[eligible[-1]:]
+                    coverage = observations[observations[:, 0] >= samples[0, 0], 3].mean()
+                    # reject motion inferred across missed observations
+                    if coverage < self.min_coverage or np.max(np.diff(samples[:, 0]), initial=0.0) > self.max_gap:
+                        state['motion_verified'] = False
+                        continue
                     mid = np.searchsorted(samples[:, 0], (samples[0, 0]+samples[-1, 0])/2)
                     first = samples[mid, 1:] - samples[0, 1:]
                     second = samples[-1, 1:] - samples[mid, 1:]
                     # allow for larger map-frame uncertainty at greater sensor distances
                     sensor_range = np.linalg.norm(samples[-1, 1:] - robot_position) if robot_position is not None else 0.0
-                    threshold = self.displacement + self.angular_margin * sensor_range
+                    threshold = max(self.displacement + self.angular_margin * sensor_range, state.get('position_std', 0.0))
                     delta = samples[-1, 1:] - samples[0, 1:]
                     distance = np.linalg.norm(delta)
                     centered = samples[:, 0] - samples[:, 0].mean()
