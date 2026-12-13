@@ -100,7 +100,7 @@ class ToolboxExplorer(Node):
         if self.raw is None:
             self.raw = LiveOccupancyGrid(values, msg.info.resolution, origin)
             self.grid = LiveOccupancyGrid(values, msg.info.resolution, origin)
-            self.planner = PathPlanner(self.grid, safety_margin=0.08)
+            self.planner = PathPlanner(self.grid, safety_margin=0.08, inflate_unknown=False)
             controller = RegulatedPurePursuit(lookahead_distance=0.35, max_speed=self.args.speed, max_angular_speed=0.6, goal_tolerance=0.08)
             self.nav = NavigationCoordinator(self.grid, self.planner, controller)
             self.exploration = ExplorationCoordinator(self.raw, self.nav, min_frontier_size=self.args.min_frontier_size, coarse_to_fine=True)

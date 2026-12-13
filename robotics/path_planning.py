@@ -7,12 +7,13 @@ from scipy.ndimage import distance_transform_edt
 class PathPlanner:
     def __init__(self, grid, robot_width=0.339, robot_length=0.342,
                  safety_margin=0.05, obstacle_weight=3.0,
-                 cost_decay_distance=0.5):
+                 cost_decay_distance=0.5, inflate_unknown=True):
         """
         Initialize an A* path planner with configurable robot dimensions,
         obstacle clearance, and proximity-based movement costs.
         """
         self.grid = grid
+        self.inflate_unknown = inflate_unknown
         self.robot_width = robot_width
         self.robot_length = robot_length
         self.safety_margin = safety_margin
@@ -40,10 +41,10 @@ class PathPlanner:
         Penalize paths near obstacles while preserving safe passage.
         """
         # treat occupied and unknown cells as obstacles
-        obstacles = self.grid.grid != 0
+        obstacles = self.grid.grid != 0 if self.inflate_unknown else self.grid.grid > 0
 
         # calculate distance to the nearest obstacle in meters
-        obstacle_distance = distance_transform_edt(~obstacles) * self.grid.resolution
+        obstacle_distance = distance_transform_edt(~obstacles) * self.grid.resolution if np.any(obstacles) else np.full(obstacles.shape, np.inf)
 
         # calculate distance to the nearest map boundary
         rows, cols = np.indices(self.grid.grid.shape)
@@ -59,7 +60,7 @@ class PathPlanner:
         distances = np.minimum(obstacle_distance, boundary_distance)
 
         # exclude cells too close for the robot to safely occupy
-        self.costmap = distances <= self.clearance
+        self.costmap = (distances <= self.clearance) | (self.grid.grid != 0)
 
         # penalize safe cells according to their obstacle proximity
         extra_distance = np.maximum(distances - self.clearance, 0.0)
