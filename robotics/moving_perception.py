@@ -156,13 +156,13 @@ def depth_world_points(depth, transform, k):
     h, w = depth.shape
     v, u = np.indices((h, w))
     intrinsic = np.asarray(k, dtype=float).reshape(3, 3)
-    pixels = np.column_stack((u.ravel(), v.ravel(), np.ones(h*w)))
-    optical = (pixels @ np.linalg.inv(intrinsic).T) * depth.reshape(-1, 1)
+    valid = np.isfinite(depth) & (depth > 0)
+    pixels = np.column_stack((u[valid], v[valid], np.ones(np.count_nonzero(valid))))
+    optical = (pixels @ np.linalg.inv(intrinsic).T) * depth[valid, None]
     q, t = transform.rotation, transform.translation
     rotation = Rotation.from_quat([q.x, q.y, q.z, q.w])
-    valid = np.isfinite(depth) & (depth > 0)
     world = np.full((h*w, 3), np.nan)
-    world[valid.ravel()] = rotation.inv().apply(optical[valid.ravel()] - [t.x, t.y, t.z])
+    world[valid.ravel()] = rotation.inv().apply(optical - [t.x, t.y, t.z])
     return world.reshape(h, w, 3), valid
 
 
@@ -211,13 +211,12 @@ def geometry_component(detection, world, depth, valid, camera_origin, lidar_heig
         if np.count_nonzero(plane_support) >= 3:
             support = plane_support
     candidates = []
-    for label in np.unique(labels):
-        member = labels == label
-        seeds = member & support
-        if member.sum() < 12 or seeds.sum() < 3:
-            continue
+    counts = np.bincount(labels)
+    seed_counts = np.bincount(labels[support], minlength=len(counts))
+    for label in np.flatnonzero((counts >= 12) & (seed_counts >= 3)):
+        seeds = (labels == label) & support
         covered = set(nearest[seeds].tolist())
-        candidates.append((len(covered), int(seeds.sum()), int(member.sum()), label, covered))
+        candidates.append((len(covered), int(seed_counts[label]), int(counts[label]), label, covered))
     if not candidates:
         return None
     candidates.sort(reverse=True)
