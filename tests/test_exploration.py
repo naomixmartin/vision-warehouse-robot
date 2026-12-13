@@ -12,6 +12,7 @@ class FakeController:
         self.path = []
         self.status = "idle"
         self.reached = False
+        self.progress_index = 0
 
     def set_path(self, path):
         self.path = path
@@ -35,42 +36,42 @@ def main():
     planner = PathPlanner(grid)
     controller = FakeController()
     navigation = NavigationCoordinator(grid, planner, controller)
-    exploration = ExplorationCoordinator(grid, navigation)
+    exploration = ExplorationCoordinator(grid, navigation, max_recovery_attempts=0, max_retry_rounds=0)
 
     pose = (*grid.grid_to_world(50, 50), 0.0)
     first_goal = (65, 65)
     second_goal = (35, 65)
 
     # simulate frontier selection while using real A* navigation
-    first = {"goal": first_goal}
-    second = {"goal": second_goal}
+    first = {"goal": first_goal, "frontier": {"size": 20}, "path_cost": 1.0}
+    second = {"goal": second_goal, "frontier": {"size": 20}, "path_cost": 1.0}
 
     with patch("robotics.exploration.select_frontier_path", side_effect=[first, second, None]) as select:
 
         # select and navigate toward the first frontier
         assert exploration.step(pose) == (0.0, 0.0)
         assert exploration.status == "exploring"
-        assert exploration.goal == first_goal
+        assert exploration.goal == grid.grid_to_world(*first_goal)
         assert navigation.status == "navigating"
         assert len(controller.path) >= 2
         print("First frontier selection and A* planning: passed")
 
         # keep the same goal while navigating
         assert exploration.step(pose) == (0.1, 0.0)
-        assert exploration.goal == first_goal
+        assert exploration.goal == grid.grid_to_world(*first_goal)
         print("Goal persistence: passed")
 
         # simulate reaching the first goal
         controller.reached = True
         assert exploration.step(pose) == (0.0, 0.0)
         assert exploration.status == "idle"
-        assert first_goal in exploration.visited_goals
+        assert grid.grid_to_world(*first_goal) in exploration.visited_goals
         print("Goal completion: passed")
 
         # select another frontier after completing the first
         controller.reached = False
         exploration.step(pose)
-        assert exploration.goal == second_goal
+        assert exploration.goal == grid.grid_to_world(*second_goal)
         assert navigation.status == "navigating"
         assert first_goal in select.call_args.kwargs["excluded_goals"]
         print("Second frontier selection: passed")
@@ -78,7 +79,7 @@ def main():
         # simulate a blocked route
         navigation.status = "blocked"
         exploration.step(pose)
-        assert second_goal in exploration.failed_goals
+        assert grid.grid_to_world(*second_goal) in exploration.failed_goals
         assert exploration.status == "idle"
         print("Blocked goal handling: passed")
 

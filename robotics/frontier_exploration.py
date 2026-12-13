@@ -78,10 +78,10 @@ def find_frontiers(grid, robot_cell, min_size=5, free_threshold=0, goal_clearanc
         cells = []
 
         while queue:
-            cr, cc = queue.popleft()
-            cells.append((cr, cc))
+            cr, qc = queue.popleft()
+            cells.append((cr, qc))
 
-            for nr, nc in ((cr - 1, cc), (cr + 1, cc), (cr, cc - 1), (cr, cc + 1)):
+            for nr, nc in ((cr-1, qc-1), (cr-1, qc), (cr-1, qc+1), (cr, qc-1), (cr, qc+1), (cr+1, qc-1), (cr+1, qc), (cr+1, qc+1)):
                 if 0 <= nr < rows and 0 <= nc < cols and frontier_mask[nr, nc] and not visited[nr, nc]:
                     visited[nr, nc] = True
                     queue.append((nr, nc))

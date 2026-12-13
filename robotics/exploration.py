@@ -1,12 +1,20 @@
 from robotics.frontier_exploration import find_frontiers
 from robotics.frontier_navigation import select_frontier_path
 import math
+import numpy as np
 
 
 class ExplorationCoordinator:
     """Manage exploration goals, navigation progress, recovery, and completion."""
 
-    def __init__(self, grid, navigation, min_frontier_size=5, max_recovery_attempts=2, max_retry_rounds=2):
+    def __init__(self, grid, navigation, min_frontier_size=5, max_recovery_attempts=2, max_retry_rounds=2, coarse_to_fine=False):
+        self.coarse_to_fine = coarse_to_fine
+        self.stage = "coarse" if coarse_to_fine else "single"
+        self.fine_records = {}
+        self.goal_outcomes = []
+        self.pending_visit = None
+        self.goal_observation = None
+        self.stage_goals = {"coarse": 0, "fine": 0, "single": 0}
         self.grid = grid
         self.navigation = navigation
         self.min_frontier_size = min_frontier_size
@@ -24,6 +32,46 @@ class ExplorationCoordinator:
         self.retry_rounds = 0
 
         self.failed_goal_radius = 0.5
+        self.visited_goal_radius = 0.35
+
+    def local_observation(self, goal):
+        """Sample a fixed world-coordinate neighborhood independently of map expansion."""
+        offsets = np.arange(-15, 16)*0.1
+        xx, yy = np.meshgrid(offsets, offsets)
+        mask = xx**2+yy**2 <= 1.5**2+1e-9
+        x, y = goal[0]+xx[mask], goal[1]+yy[mask]
+        origin = getattr(self.grid, 'origin', (-self.grid.width*self.grid.resolution/2, -self.grid.height*self.grid.resolution/2, 0.0))
+        dx, dy = x-origin[0], y-origin[1]
+        c, sn = math.cos(origin[2]), math.sin(origin[2])
+        rows = np.floor((-sn*dx+c*dy)/self.grid.resolution).astype(int)
+        cols = np.floor((c*dx+sn*dy)/self.grid.resolution).astype(int)
+        valid = (rows >= 0) & (rows < self.grid.height) & (cols >= 0) & (cols < self.grid.width)
+        values = np.full(len(rows), -1, dtype=np.int8)
+        values[valid] = self.grid.grid[rows[valid], cols[valid]]
+        return values
+
+    def begin_fine(self):
+        """Reconsider coarse exclusions with finer spatial sampling and unchanged safety."""
+        self.stage = "fine"
+        self.retry_rounds = 0
+        self.status = "idle"
+        self.last_event = "Transition: coarse -> fine exploration"
+
+    def assess_visit(self):
+        """Measure local discovery after the caller supplies a fresh map following arrival."""
+        if self.pending_visit is None:
+            return
+        goal, before = self.pending_visit
+        after = self.local_observation(goal)
+        gained = int(np.count_nonzero((before == -1) & (after != -1)))
+        self.fine_records[goal] = after
+        self.goal_outcomes.append((goal[0], goal[1], "reached", gained, gained*0.01))
+        self.pending_visit = None
+
+    def record_fine_failure(self, goal):
+        if self.stage == "fine":
+            self.fine_records[goal] = self.local_observation(goal)
+            self.goal_outcomes.append((goal[0], goal[1], "failed", 0, 0.0))
 
     def select_goal(self, pose):
         """Select a reachable frontier and begin navigation."""
@@ -33,18 +81,25 @@ class ExplorationCoordinator:
             self.status = "waiting_for_map"
             return False
 
+        self.assess_visit()
+        fine = self.stage == "fine"
+        min_size = 1 if fine else self.min_frontier_size
         excluded = self.excluded_goals()
-        result = select_frontier_path(self.grid, self.navigation.planner, robot_cell, min_size=self.min_frontier_size, excluded_goals=excluded)
+        result = select_frontier_path(self.grid, self.navigation.planner, robot_cell, min_size=min_size, excluded_goals=excluded, max_candidates=None if fine else 12, min_goal_distance=0.10 if fine else 0.35)
 
         if result is None:
-            frontiers = find_frontiers(self.grid.grid, robot_cell, min_size=self.min_frontier_size, free_threshold=0, goal_clearance_cells=0)
+            frontiers = find_frontiers(self.grid.grid, robot_cell, min_size=min_size, free_threshold=0, goal_clearance_cells=0)
 
             # retry previously failed goals before declaring exploration stalled
-            if frontiers and self.failed_goals and self.retry_rounds < self.max_retry_rounds:
+            if not fine and frontiers and self.failed_goals and self.retry_rounds < self.max_retry_rounds:
                 self.retry_rounds += 1
                 self.failed_goals.clear()
                 self.status = "idle"
                 self.last_event = f"Retrying failed frontiers: round {self.retry_rounds}/{self.max_retry_rounds}"
+                return False
+
+            if self.stage == "coarse":
+                self.begin_fine()
                 return False
 
             print(f"No reachable goal found. Remaining frontier clusters: {len(frontiers)}", flush=True)
@@ -59,12 +114,15 @@ class ExplorationCoordinator:
             flush=True)
 
         if not self.navigation.start(pose, goal_world):
-            self.failed_goals.add(goal_cell)
+            self.failed_goals.add(tuple(goal_world))
+            self.record_fine_failure(tuple(goal_world))
             self.status = "idle"
             self.last_event = f"Unable to plan to frontier: {goal_cell}"
             return False
 
-        self.goal = goal_cell
+        self.goal = tuple(goal_world)
+        if fine:
+            self.goal_observation = self.local_observation(self.goal)
         self.status = "exploring"
         self.recovery_attempts = 0
         return True
@@ -75,6 +133,7 @@ class ExplorationCoordinator:
 
         if self.goal is not None:
             self.failed_goals.add(self.goal)
+            self.record_fine_failure(self.goal)
             print(f"Excluding frontier goals within {self.failed_goal_radius:.2f} m of {self.goal}", flush=True)
 
         self.goal = None
@@ -124,7 +183,7 @@ class ExplorationCoordinator:
         if self.status in ("complete", "stalled"):
             return 0.0, 0.0
 
-        if map_updated and self.status == "exploring":
+        if map_updated:
             self.navigation.update_map()
 
         if self.status in ("idle", "waiting_for_map"):
@@ -136,14 +195,17 @@ class ExplorationCoordinator:
         if self.navigation.status == "goal_reached":
             self.last_event = f"Goal reached: {self.goal}"
             self.visited_goals.add(self.goal)
+            self.stage_goals[self.stage] += 1
+            if self.stage == "fine":
+                self.pending_visit = (self.goal, self.goal_observation)
             self.goal = None
             self.recovery_attempts = 0
             self.status = "idle"
             return 0.0, 0.0
 
         if self.navigation.status in ("blocked", "no_path"):
-            reason = self.navigation.last_block_reason if self.navigation.status == "blocked" else "no_path"
-            self.abandon_goal(reason)
+            reason = getattr(self.navigation, "last_block_reason", "blocked") if self.navigation.status == "blocked" else "no_path"
+            self.recover(pose, reason)
             return 0.0, 0.0
 
         return command
@@ -158,17 +220,23 @@ class ExplorationCoordinator:
 
     def excluded_goals(self):
         """Exclude visited goals and regions surrounding failed goals."""
-        excluded = set(self.visited_goals)
-        radius = math.ceil(self.failed_goal_radius / self.grid.resolution)
-
-        for row, col in self.failed_goals:
-            for dr in range(-radius, radius + 1):
-                for dc in range(-radius, radius + 1):
-                    if math.hypot(dr, dc) * self.grid.resolution <= self.failed_goal_radius:
-                        cell = (row + dr, col + dc)
-
-                        if self.grid.in_bounds(*cell):
-                            excluded.add(cell)
+        excluded = set()
+        if self.stage == "fine":
+            # unlock only after a meaningful local change, not merely another map publication
+            for goal, previous in list(self.fine_records.items()):
+                if np.count_nonzero(self.local_observation(goal) != previous) >= 5:
+                    del self.fine_records[goal]
+            regions = ((self.fine_records, 0.10),)
+        else:
+            regions = ((self.visited_goals, self.visited_goal_radius), (self.failed_goals, self.failed_goal_radius))
+        for goals, distance in regions:
+            radius = math.ceil(distance / self.grid.resolution) + 1
+            for goal in goals:
+                row, col = self.grid.world_to_grid(*goal)
+                for r in range(max(0, row-radius), min(self.grid.height, row+radius+1)):
+                    for c in range(max(0, col-radius), min(self.grid.width, col+radius+1)):
+                        if math.dist(goal, self.grid.grid_to_world(r, c)) <= distance:
+                            excluded.add((r, c))
 
         return excluded
 

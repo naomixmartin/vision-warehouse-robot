@@ -1,3 +1,4 @@
+import math
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap, BoundaryNorm
@@ -22,6 +23,9 @@ def main():
     # detect frontiers and candidate exploration goals
     frontiers = find_frontiers(grid, robot_cell, min_size=5, goal_clearance_cells=2)
 
+    assert frontiers
+    assert all(math.isclose(f["distance"], math.dist(f["goal"], robot_cell)) for f in frontiers)
+    assert all(grid[f["goal"]] == 0 for f in frontiers)
     print(f"Detected {len(frontiers)} frontier clusters")
     for i, frontier in enumerate(frontiers):
         print(f"Frontier {i + 1}: size={frontier['size']}, goal={frontier['goal']}, distance={frontier['distance']:.2f} cells")

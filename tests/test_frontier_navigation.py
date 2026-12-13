@@ -28,8 +28,7 @@ def main():
     print(f"Detected {len(frontiers)} frontier clusters")
 
     if result is None:
-        print("No reachable frontier found")
-        return
+        raise AssertionError("No reachable frontier found")
 
     path = np.asarray(result["path"])
     goal = result["goal"]
@@ -57,11 +56,11 @@ def main():
         ax.scatter(cells[:, 1], cells[:, 0], s=10, color=colors[i % len(colors)], label=f"Frontier {i + 1}")
 
     # display the selected A* route
-    ax.plot(path[:, 1], path[:, 0], "r-", linewidth=2, label="A* path")
+    ax.plot(path[:, 1], path[:, 0], "r-", linewidth=2, label="Dijkstra path")
     ax.scatter(robot_cell[1], robot_cell[0], s=130, color="blue", edgecolors="black", label="Robot", zorder=5)
     ax.scatter(goal[1], goal[0], s=180, marker="*", color="gold", edgecolors="black", label="Selected goal", zorder=6)
 
-    ax.set_title("Frontier Exploration with A* Path Planning")
+    ax.set_title("Reachable Frontier Selection")
     ax.set_xlabel("Column")
     ax.set_ylabel("Row")
     ax.legend()
