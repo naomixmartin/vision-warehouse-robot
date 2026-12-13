@@ -1,0 +1,108 @@
+{
+  "duration": 125.0,
+  "background_duration": 1.0,
+  "settle_duration": 1.0,
+  "ground_truth_rate": 20.0,
+  "objects": [
+    {
+      "id": "pedestrian_1",
+      "kind": "actor",
+      "start": [
+        -4.65,
+        0.85,
+        1.0
+      ],
+      "end": [
+        -0.75,
+        0.85,
+        1.0
+      ],
+      "size": [
+        0.6,
+        0.6,
+        1.8
+      ],
+      "color": [
+        0.8,
+        0.15,
+        0.15,
+        1.0
+      ],
+      "sweater_color": [
+        0.8,
+        0.15,
+        0.15,
+        1.0
+      ],
+      "speed": 0.38,
+      "start_delay": 0.0,
+      "animation_speed": 0.65,
+      "yaw_offset": 0.0,
+      "scale": 1.0
+    },
+    {
+      "id": "pedestrian_2",
+      "kind": "actor",
+      "start": [
+        -4.1000000000000005,
+        -0.85,
+        1.0
+      ],
+      "end": [
+        -0.75,
+        -0.85,
+        1.0
+      ],
+      "size": [
+        0.6,
+        0.6,
+        1.8
+      ],
+      "color": [
+        0.15,
+        0.35,
+        0.8,
+        1.0
+      ],
+      "sweater_color": [
+        0.15,
+        0.35,
+        0.8,
+        1.0
+      ],
+      "speed": 0.48,
+      "start_delay": 0.0,
+      "animation_speed": 0.65,
+      "yaw_offset": 0.0,
+      "scale": 1.0
+    },
+    {
+      "id": "forklift_1",
+      "kind": "forklift",
+      "size": [
+        1.14,
+        3.16,
+        2.13
+      ],
+      "color": [
+        0.9,
+        0.7,
+        0.2,
+        1.0
+      ],
+      "start": [
+        -9,
+        0.5,
+        0.0
+      ],
+      "end": [
+        -9,
+        1.6,
+        0.0
+      ],
+      "speed": 0.35,
+      "start_delay": 0.0,
+      "yaw": 0.0
+    }
+  ]
+}
