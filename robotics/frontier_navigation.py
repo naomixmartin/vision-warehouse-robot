@@ -32,10 +32,11 @@ def select_frontier_path(grid, planner, robot_cell, min_size=5, max_candidates=1
             goal = (int(nearest[0, row, col]), int(nearest[1, row, col]))
             if goal in excluded_goals or math.dist(goal, robot_cell)*grid.resolution < min_goal_distance:
                 continue
-            # reject candidates reached by snapping across a wall or unknown space
+            # reject candidates reached by snapping across a wall (or forbidden unknown space)
             n = max(2, int(math.ceil(math.dist(goal, (row, col))*2))+1)
             segment = np.rint(np.linspace((row, col), goal, n)).astype(int)
-            if np.any(grid.grid[segment[:, 0], segment[:, 1]] != 0):
+            segment_values = grid.grid[segment[:, 0], segment[:, 1]]
+            if np.any(segment_values > 0 if getattr(planner, "allow_unknown", False) else segment_values != 0):
                 continue
             if goal not in goals or frontier['size'] > goals[goal]['size']:
                 goals[goal] = frontier

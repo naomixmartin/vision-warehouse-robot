@@ -7,13 +7,17 @@ from scipy.ndimage import distance_transform_edt
 class PathPlanner:
     def __init__(self, grid, robot_width=0.339, robot_length=0.342,
                  safety_margin=0.05, obstacle_weight=3.0,
-                 cost_decay_distance=0.5, inflate_unknown=True):
+                 cost_decay_distance=0.5, inflate_unknown=True, allow_unknown=False, unknown_weight=2.0):
         """
         Initialize an A* path planner with configurable robot dimensions,
         obstacle clearance, and proximity-based movement costs.
         """
         self.grid = grid
         self.inflate_unknown = inflate_unknown
+        self.allow_unknown = allow_unknown
+        self.unknown_weight = unknown_weight
+        if unknown_weight < 0 or (allow_unknown and inflate_unknown):
+            raise ValueError("invalid unknown-space planning parameters")
         self.robot_width = robot_width
         self.robot_length = robot_length
         self.safety_margin = safety_margin
@@ -61,7 +65,7 @@ class PathPlanner:
 
         # exclude cells too close for the robot to safely occupy
         self.inflated_obstacles = distances <= self.clearance
-        self.costmap = self.inflated_obstacles | (self.grid.grid != 0)
+        self.costmap = self.inflated_obstacles | (self.grid.grid > 0 if self.allow_unknown else self.grid.grid != 0)
 
         # penalize safe cells according to their obstacle proximity
         extra_distance = np.maximum(distances - self.clearance, 0.0)
@@ -76,8 +80,7 @@ class PathPlanner:
         """Update distance-to-obstacle values after costmap changes."""
         from scipy.ndimage import distance_transform_edt
 
-        # unknown cells remain forbidden for collision checks, but do not reduce
-        # speed near exploration frontiers when unknown inflation is disabled
+        # unknown cells do not reduce physical clearance when unknown inflation is disabled
         blocked = self.costmap if self.inflate_unknown else self.inflated_obstacles
         self.clearance_map = distance_transform_edt(~blocked) * self.grid.resolution
 
@@ -171,7 +174,8 @@ class PathPlanner:
                 # increase cost when traveling close to obstacles
                 proximity_penalty = (self.obstacle_cost[row, col] + self.obstacle_cost[nr, nc]) / 2
 
-                cost = distance * (1.0 + proximity_penalty)
+                unknown_penalty = self.unknown_weight * (int(self.grid.grid[row, col] < 0) + int(self.grid.grid[nr, nc] < 0)) / 2 if self.allow_unknown else 0.0
+                cost = distance * (1.0 + proximity_penalty + unknown_penalty)
 
                 yield (nr, nc), cost
 

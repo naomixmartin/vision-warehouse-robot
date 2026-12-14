@@ -26,7 +26,7 @@ from tf2_ros import Buffer, TransformListener, TransformException
 from robotics.exploration_checkpoint import state_of, restore_state, read_checkpoint, commit_checkpoint
 from robotics.live_map import LiveOccupancyGrid, save_map
 from robotics.path_planning import PathPlanner
-from robotics.path_following import FrontierPurePursuit
+from robotics.path_following import RegulatedPurePursuit
 from robotics.navigation import NavigationCoordinator
 from robotics.exploration import ExplorationCoordinator
 from robotics.docking import ensure_undocked
@@ -79,6 +79,8 @@ class ToolboxExplorer(Node):
         self.last_costmap = -math.inf
         self.last_log = self.last_checkpoint = self.last_snapshot = -math.inf
         self.started = None
+        self.started_wall = None
+        self.finished_wall = None
         self.last_valid_inputs = None
         self.next_goal_map = 0
         self.terminal_count = 0
@@ -100,8 +102,8 @@ class ToolboxExplorer(Node):
         if self.raw is None:
             self.raw = LiveOccupancyGrid(values, msg.info.resolution, origin)
             self.grid = LiveOccupancyGrid(values, msg.info.resolution, origin)
-            self.planner = PathPlanner(self.grid, safety_margin=0.08, inflate_unknown=False)
-            controller = FrontierPurePursuit(lookahead_distance=0.35, max_speed=self.args.speed, max_angular_speed=0.6, goal_tolerance=0.08)
+            self.planner = PathPlanner(self.grid, safety_margin=0.08, inflate_unknown=False, allow_unknown=True, unknown_weight=2.0)
+            controller = RegulatedPurePursuit(lookahead_distance=0.35, max_speed=self.args.speed, max_angular_speed=0.6, goal_tolerance=0.08)
             self.nav = NavigationCoordinator(self.grid, self.planner, controller)
             self.exploration = ExplorationCoordinator(self.raw, self.nav, min_frontier_size=self.args.min_frontier_size, coarse_to_fine=True)
             if self.resume_state is not None:
@@ -197,7 +199,7 @@ class ToolboxExplorer(Node):
         cells = set()
         for x, y in points:
             r, c = self.grid.world_to_grid(x, y)
-            if self.grid.in_bounds(r, c) and self.raw.grid[r, c] == 0 and self.obstacle_distance[r, c] > 0.12:
+            if self.grid.in_bounds(r, c) and self.raw.grid[r, c] <= 0 and self.obstacle_distance[r, c] > 0.12:
                 cells.add((r, c))
         if cells != self.active_cells:
             for r, c in self.active_cells-cells:
@@ -255,6 +257,7 @@ class ToolboxExplorer(Node):
         pose, points, local = geometry
         if self.started is None:
             self.started = now
+            self.started_wall = time.monotonic()
             if self.initial_pose is None:
                 self.initial_pose = list(pose)
             self.status = 'exploring'
@@ -285,9 +288,9 @@ class ToolboxExplorer(Node):
                 self.invalid_cell_updates += 1
                 self.next_goal_map = self.map_version+1
                 if self.invalid_cell_updates >= 3:
-                    self.finish('robot_not_in_known_free_space')
+                    self.finish('robot_in_occupied_or_outside_map')
                 else:
-                    self.event(now, 'Robot cell is not known free; waiting for a fresh SLAM map')
+                    self.event(now, 'Robot cell is occupied or outside map; waiting for a fresh SLAM map')
             else:
                 self.invalid_cell_updates = 0
             if previous_status == 'exploring' and exp.status == 'idle':
@@ -374,6 +377,8 @@ class ToolboxExplorer(Node):
             writer = csv.writer(f); writer.writerow(['time', 'event']); writer.writerows(self.events)
         exp = self.exploration
         metrics = {'status': self.status, 'duration_sim_s': self.trajectory[-1][0]-self.started if self.trajectory else 0.0, 'map_updates': self.map_version, 'goals_reached': len(exp.visited_goals) if exp else 0, 'failed_goals_remaining': len(exp.failed_goals) if exp else 0, 'recoveries': exp.total_recoveries if exp else 0, 'replans': self.total_replans, 'live_safety_stops': self.live_stops, 'map_frame_travel_m': self.distance_traveled, 'known_area_m2': self.coverage[-1][-1] if self.coverage else 0.0, 'free_area_m2': self.coverage[-1][-2] if self.coverage else 0.0, 'bumper_contact': self.status == 'bumper_contact'}
+        metrics["duration_wall_s"] = max(0.0, (self.finished_wall or time.monotonic())-self.started_wall) if self.started_wall is not None else 0.0
+        metrics["real_time_factor"] = metrics["duration_sim_s"]/metrics["duration_wall_s"] if metrics["duration_wall_s"] > 0 else None
         if exp is not None:
             metrics.update({'exploration_stage': exp.stage, 'goals_reached_by_stage': exp.stage_goals, 'fine_goals_assessed': sum(row[2] == 'reached' for row in exp.goal_outcomes), 'fine_failed_attempts': sum(row[2] == 'failed' for row in exp.goal_outcomes), 'fine_excluded_viewpoints': len(exp.fine_records)})
             with (self.args.output/'fine_goal_outcomes.csv').open('w', newline='') as f:
@@ -420,6 +425,7 @@ def main():
         node.status = 'error'
         raise
     finally:
+        node.finished_wall = time.monotonic()
         if rclpy.ok():
             for _ in range(5):
                 node.publish(); time.sleep(0.05)

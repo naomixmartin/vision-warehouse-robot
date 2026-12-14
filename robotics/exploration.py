@@ -77,7 +77,7 @@ class ExplorationCoordinator:
         """Select a reachable frontier and begin navigation."""
         robot_cell = self.grid.world_to_grid(pose[0], pose[1])
 
-        if not self.grid.in_bounds(*robot_cell) or self.grid.grid[robot_cell] != 0:
+        if not self.grid.in_bounds(*robot_cell) or self.grid.grid[robot_cell] > 0 or (self.grid.grid[robot_cell] < 0 and not getattr(self.navigation.planner, "allow_unknown", False)):
             self.status = "waiting_for_map"
             return False
 
