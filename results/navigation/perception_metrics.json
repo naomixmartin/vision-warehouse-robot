@@ -1,0 +1,28 @@
+{
+  "processed_scans": 420,
+  "synchronized_rgb_frames": 420,
+  "skipped_rgb_frames": 0,
+  "depth_supported_color_detections": 654,
+  "appearance_supported_matches": 645,
+  "confirmed_track_ids": 7,
+  "motion_verified_track_ids": 4,
+  "motion_verified_ids": [
+    7,
+    8,
+    10,
+    13
+  ],
+  "displayed_camera_boxes": 609,
+  "note": "Association counts are diagnostics, not accuracy; object ground truth evaluation is not yet integrated.",
+  "public_id_mapping": {
+    "7": 1,
+    "10": 2,
+    "8": 3,
+    "13": 4
+  },
+  "adaptive_scans": 415,
+  "fixed_fallback_scans": 5,
+  "extent_assisted_matches": 0,
+  "recorded_rgbd_frames": 420,
+  "rgbd_recording_error": null
+}

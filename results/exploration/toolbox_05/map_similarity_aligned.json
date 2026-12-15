@@ -1,0 +1,59 @@
+{
+    "map": "data/processed/exploration/toolbox_05/map.yaml",
+    "ground_truth_map": "maps/warehouse.yaml",
+    "alignment": {
+        "method": "timestamp_matched_svd",
+        "trajectory": "data/processed/exploration/toolbox_04/trajectory.csv",
+        "ground_truth_trajectory": "data/processed/exploration/toolbox_04/ground_truth_raw.csv",
+        "matched_poses": 12659,
+        "trajectory_poses": 12659,
+        "max_time_difference_s": 0.05,
+        "mean_time_difference_s": 0.0044140927403373675,
+        "yaw_deg": -11.57269315328725,
+        "dx_m": -0.030968404320290688,
+        "dy_m": -0.05142112247630237,
+        "rotation_matrix": [
+            [
+                0.9796709709521353,
+                0.20061103826484772
+            ],
+            [
+                -0.2006110382648476,
+                0.9796709709521353
+            ]
+        ],
+        "rmse_before_m": 3.7084762300517338,
+        "rmse_after_m": 0.04051842736726097
+    },
+    "metrics": {
+        "ground_truth_free_area_m2": 1280.0628,
+        "mapped_free_area_m2": 1263.7629,
+        "known_space_coverage": 0.9858660939705197,
+        "free_space_coverage": 0.9802762020738357,
+        "free_space_iou": 0.9734715137330912,
+        "occupied_space_iou": 0.17719364224777814,
+        "observed_accuracy": 0.9794011738650649,
+        "obstacle_precision": 0.31386298296052173,
+        "obstacle_recall": 0.2892313657070854,
+        "obstacle_f1": 0.30104417130462563,
+        "false_free_area_m2": 8.947799999999999,
+        "obstacle_precision_at_3cm": 0.5243320945235257,
+        "obstacle_recall_at_3cm": 0.5225033116862137,
+        "obstacle_f1_at_3cm": 0.5234161056967929,
+        "obstacle_iou_equivalent_at_3cm": 0.35447772911256786,
+        "obstacle_precision_at_5cm": 0.5396536007292616,
+        "obstacle_recall_at_5cm": 0.5865723239959937,
+        "obstacle_f1_at_5cm": 0.5621356422065865,
+        "obstacle_iou_equivalent_at_5cm": 0.3909517884352148,
+        "obstacle_precision_at_10cm": 0.88398429282659,
+        "obstacle_recall_at_10cm": 0.8160964104552357,
+        "obstacle_f1_at_10cm": 0.8486848969957392,
+        "obstacle_iou_equivalent_at_10cm": 0.7371438929109562,
+        "pred_to_truth_boundary_mean_m": 0.04826952297191999,
+        "truth_to_pred_boundary_mean_m": 0.14120762175467463,
+        "boundary_mean_distance_m": 0.10136218657149249,
+        "boundary_rmse_m": 0.2998506384942433,
+        "boundary_p95_distance_m": 0.32999999999999996,
+        "boundary_max_distance_m": 3.3012270446002345
+    }
+}

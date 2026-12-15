@@ -1,0 +1,32 @@
+{
+  "status": "goal_reached",
+  "goal_m": [
+    -5.0,
+    0.0
+  ],
+  "replans": 0,
+  "control_samples": 420,
+  "frame_assumption": "warehouse, initial odom and map axes aligned; no fitted trajectory alignment",
+  "ground_truth_frame": "warehouse",
+  "ground_truth_child": "turtlebot4",
+  "localization": {
+    "amcl": {
+      "matched_samples": 420,
+      "ate_rmse_m": 0.027692132551481008,
+      "heading_rmse_deg": 0.47661134857221094
+    },
+    "odometry": {
+      "matched_samples": 420,
+      "ate_rmse_m": 0.5535577104177951,
+      "heading_rmse_deg": 11.612979609697545
+    }
+  },
+  "duration_sim_s": 42.998999999999995,
+  "estimated_goal_error_m": 0.07406528231622628,
+  "ground_truth_goal_error_m": 0.08962455947813519,
+  "minimum_lidar_return_distance_m": 0.468437740184411,
+  "dynamic_costmap_updates": 72,
+  "live_safety_stop_samples": 0,
+  "successful_replans": 0,
+  "bumper_contact": false
+}
