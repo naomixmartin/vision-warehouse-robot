@@ -4,11 +4,11 @@ Autonomous mapping, navigation, and multisensor object tracking in a simulated w
 
 This project investigates how geometric computer vision, probabilistic robotics, and multisensor fusion can enable autonomous navigation and environmental perception in dynamic indoor environments. The system integrates custom mapping, localization, planning, and tracking algorithms with established ROS 2 SLAM and localization frameworks.
 
-| LiDAR | RGB-D | LiDAR + RGB-D |
-|:---:|:---:|:---:|
-| ![LiDAR tracking](results/dense_warehouse/lidar/lidar_tracking.gif) | ![RGB-D tracking](results/dense_warehouse/camera/depth_tracking.gif) | ![Fusion tracking](results/dense_warehouse/fusion/fusion_tracking.gif) |
+| Stationary robot: LiDAR + RGB-D fusion | Moving robot: RGB-D-assisted LiDAR tracking |
+|:---:|:---:|
+| ![Multisensor fusion](results/dense_warehouse/fusion/fusion_tracking.gif) | ![Moving robot tracking](results/navigation/rgbd_assisted_tracking.gif) |
 
-*Multi-object tracking in a dense warehouse scenario with four pedestrians and a forklift. The fused tracker maintains a shared set of object identities across both sensing modalities.*
+*Left: Multisensor object tracking in a dense warehouse scenario with four pedestrians and a forklift. Right: Geometrically generated bounding boxes and persistent object identities during autonomous navigation.*
 
 ## Mapping, localization, and autonomous exploration
 
@@ -118,10 +118,12 @@ The complementary sensing geometries are particularly beneficial when objects be
 | Pedestrian proximity | — | 49.5% | **100.0%** |
 
 <p align="center">
-  <img src="results/forklift_occlusion/fusion/fusion_tracking.gif" width="49%" alt="Multisensor tracking under forklift occlusion">
-  <img src="results/pedestrian_proximity/fusion/fusion_tracking.gif" width="49%" alt="Multisensor tracking of pedestrians in close proximity">
+  <img src="results/forklift_occlusion/fusion/fusion_tracking.gif" width="100%" alt="Multisensor tracking under forklift occlusion">
 </p>
 
+<p align="center">
+  <img src="results/pedestrian_proximity/fusion/fusion_tracking.gif" width="100%" alt="Multisensor tracking of pedestrians in close proximity">
+</p>
 *Multisensor tracking under forklift occlusion (left) and close pedestrian proximity (right).*
 
 In the forklift occlusion scenario, RGB-D observations provide complementary information when pedestrians are obscured at the LiDAR scanning height. In the pedestrian proximity scenario, LiDAR observations and track-guided cluster refinement help distinguish pedestrians whose depth point clouds may otherwise form a single cluster.
